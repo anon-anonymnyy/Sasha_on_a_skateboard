@@ -113,6 +113,7 @@ func _ready() -> void:
 	_build_dojo()
 	_build_poles()
 	_build_port()
+	_build_garages()
 	_build_fences()
 	_build_audio()
 	_build_stones()
@@ -521,13 +522,14 @@ func _build_skatepark() -> void:
 	lb.text = "СКЕЙТ-ПАРК"
 	lb.font_size = 160
 	lb.pixel_size = 0.012
-	lb.position = Vector3(cx, 4.5, 11)
+	lb.position = Vector3(cx, 7.4 if _has_pack("skatepark") else 4.5, 11)
 	lb.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
 	lb.modulate = Color(1, 0.85, 0.2)
 	lb.outline_modulate = Color(0.1, 0.1, 0.1)
 	add_child(lb)
-	_box(Vector3(cx - 4, 2.0, 11), Vector3(0.3, 4.0, 0.3), Color(0.3, 0.3, 0.35), false)
-	_box(Vector3(cx + 4, 2.0, 11), Vector3(0.3, 4.0, 0.3), Color(0.3, 0.3, 0.35), false)
+	if not _has_pack("skatepark"):
+		_box(Vector3(cx - 4, 2.0, 11), Vector3(0.3, 4.0, 0.3), Color(0.3, 0.3, 0.35), false)
+		_box(Vector3(cx + 4, 2.0, 11), Vector3(0.3, 4.0, 0.3), Color(0.3, 0.3, 0.35), false)
 	# большие рампы-четвертьпайпы
 	_quarter(Vector3(cx, 0.06, -26), 0.0, 16.0, 2.2, Color(0.7, 0.45, 0.3))
 	_quarter(Vector3(cx - 22, 0.06, -10), PI / 2.0, 14.0, 2.2, Color(0.35, 0.5, 0.75))
@@ -559,6 +561,8 @@ func _build_skatepark() -> void:
 	# деревья вокруг
 	for tp in [Vector2(cx - 32, -20), Vector2(cx + 32, -20), Vector2(cx - 32, 0), Vector2(cx + 32, 0), Vector2(cx, -36)]:
 		_tree(tp.x, tp.y, 4.5)
+	if _has_pack("skatepark"):
+		_park_models(cx)
 
 # ---------------- игрок ----------------
 func _build_player() -> void:
@@ -1019,7 +1023,7 @@ const L_PTS := [Vector3(-60, 0, 13), Vector3(-42, 0, 27), Vector3(-26, 0, 13), V
 const CAR_POS := Vector3(-60, 0, 35)
 const DOOR_POS := Vector3(0.0, 0, -3.6)
 const THUG_WP := [Vector3(-47, 0.04, 35.5), Vector3(-47, 0.04, 31.0), Vector3(-38, 0.04, 22.0), Vector3(0, 0.04, 22.0), Vector3(40, 0.04, 22.0), Vector3(40, 0.04, 17.0), Vector3(0, 0.04, 17.0), Vector3(-40, 0.04, 17.0), Vector3(-47, 0.04, 31.0)]
-const TP := [["Двор", Vector3(0, 0.5, 6)], ["Рынок", Vector3(-50, 0.5, 31)], ["Скейт-парк", Vector3(80, 0.5, 6)], ["Зал Пака", Vector3(33, 0.5, 2)], ["Порт", Vector3(-5, 0.5, 66)], ["Сити", Vector3(-78, 0.5, -54)]]
+const TP := [["Двор", Vector3(0, 0.5, 6)], ["Рынок", Vector3(-50, 0.5, 31)], ["Скейт-парк", Vector3(80, 0.5, 6)], ["Зал Пака", Vector3(33, 0.5, 2)], ["Порт", Vector3(-5, 0.5, 66)], ["Сити", Vector3(-78, 0.5, -54)], ["Гаражи", Vector3(56, 0.5, -88)]]
 const DOJO := Vector3(33, 0, -9)
 const BAG_POS := Vector3(38.2, 0, -3.2)
 const SPAR_START := Vector3(41, 0.04, 6)
@@ -1770,6 +1774,8 @@ func _district() -> String:
 	var p := player.global_position
 	if p.z > 60.0 and p.x > -45.0 and p.x < 75.0:
 		return "Порт"
+	if p.z < -42.0 and p.x > 40.0:
+		return "Гаражи"
 	if p.x > 52.0:
 		return "Ромашка"
 	if p.x < -28.0 and p.z > 30.0:
@@ -3715,7 +3721,7 @@ func _switch_hero() -> void:
 	_toast("Ты играешь за второго Сашу. Твоя лавка: " + str(SHOP_NAMES.get(shop_id, "")))
 
 const PARK_PT := Vector3(80, 0, 6)
-const WH_PT := Vector3(30, 0, 80)
+const WH_PT := Vector3(52, 0, 88)
 const PIER_PT := Vector3(2, 0, 96)
 const MARKET_PT := Vector3(-50, 0, 31)
 
@@ -3792,6 +3798,111 @@ func _roof_down() -> void:
 		_start_dlg("market_win", func():
 			_reward(1500, "Рынок спасён!")
 			_set_step(35))
+
+# ---------- порт, гаражи, скейт-парк на моделях ----------
+func _has_pack(nm: String) -> bool:
+	return ResourceLoader.exists("res://pack_%s.glb" % nm)
+
+func _prop_tri(pack: String, nm: String, pos: Vector3, ry := 0.0, vis := 130.0) -> Node3D:
+	var n := _prop(pack, nm, pos, ry, 0.0, vis)
+	if n == null or not (n is MeshInstance3D):
+		return n
+	var mi := n as MeshInstance3D
+	if mi.mesh == null:
+		return n
+	var sb := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	cs.shape = mi.mesh.create_trimesh_shape()
+	sb.add_child(cs)
+	sb.position = pos
+	sb.rotation.y = ry
+	add_child(sb)
+	return n
+
+func _port_models() -> void:
+	_prop("port", "warehouse", Vector3(-27, 0, 72), PI / 2.0, 0.95, 150.0)
+	_prop("port", "warehouse", Vector3(-27, 0, 92), PI / 2.0, 0.95, 150.0)
+	_label("СКЛАД №1", Vector3(-17.0, 5.2, 72), 80, Color(1, 1, 1), 0.01)
+	_label("СКЛАД №2", Vector3(-17.0, 5.2, 92), 80, Color(1, 1, 1), 0.01)
+	_prop("port", "boat_workshop", Vector3(62, 0, 88), -PI / 2.0, 0.95, 150.0)
+	_label("МАСТЕРСКАЯ КАТЕРОВ", Vector3(53.5, 6.2, 88), 70, Color(1, 0.9, 0.5), 0.01)
+	_prop("port", "crane", Vector3(38, 0, 95), 0.0, 0.45, 170.0)
+	_prop("port", "lighthouse", Vector3(66, 0, 100), 0.0, 0.9, 200.0)
+	_prop("port", "barrels_blue", Vector3(53, 0, 99), 0.4, 0.9, 90.0)
+	_prop("port", "forklift", Vector3(20, 0, 84), 0.5, 0.9, 90.0)
+	_prop("port", "boat_slip", Vector3(-8, 0, 98), PI, 0.9, 110.0)
+	_prop("port", "barrier", Vector3(-11.5, 0, 63), 0.0, 0.9, 80.0)
+	_prop("port", "barrier", Vector3(1.5, 0, 63), 0.0, 0.9, 80.0)
+	_prop("port", "floodlight", Vector3(50, 0, 80), 0.0, 0.9, 110.0)
+	_prop("port", "floodlight", Vector3(-14, 0, 86), 0.0, 0.9, 110.0)
+	for cp in [Vector3(-3, 0, 78), Vector3(1.5, 0, 90)]:
+		_prop("port", "container", cp, 0.0, 0.95, 110.0)
+	var sh := Node3D.new()
+	sh.position = Vector3(8, 0, 126)
+	add_child(sh)
+	ship = sh
+	var sm := _pack_node("port", "cargo_ship")
+	if sm != null:
+		sm.rotation.y = PI / 2.0
+		sm.position = Vector3(0, -0.8, 0)
+		sh.add_child(sm)
+
+func _build_garages() -> void:
+	if not _has_pack("garages"):
+		return
+	var gx := 95.0
+	var gz := -88.0
+	# дорога и площадка
+	_skin(_box(Vector3(50, 0.025, -50), Vector3(6, 0.05, 76), Color.WHITE, false), "asphalt", 6.0)
+	_skin(_box(Vector3(80, 0.025, gz), Vector3(60, 0.05, 6), Color.WHITE, false), "asphalt", 6.0)
+	_skin(_box(Vector3(gx + 4, 0.03, gz), Vector3(46, 0.06, 34), Color.WHITE, false), "concrete", 6.0)
+	for k in range(7):
+		_box(Vector3(50, 0.06, -14.0 - float(k) * 10.0), Vector3(0.2, 0.02, 4.0), Color(0.95, 0.95, 0.9), false)
+	# вывеска-арка
+	_box(Vector3(66, 3.2, gz - 4.0), Vector3(0.5, 6.4, 0.5), Color(0.3, 0.3, 0.35), false)
+	_box(Vector3(66, 3.2, gz + 4.0), Vector3(0.5, 6.4, 0.5), Color(0.3, 0.3, 0.35), false)
+	_box(Vector3(66, 6.6, gz), Vector3(0.4, 1.4, 9.0), Color(0.2, 0.2, 0.25), false)
+	var gl := _label("ГАРАЖИ", Vector3(65.7, 6.6, gz), 110, Color(1, 0.85, 0.3), 0.012)
+	gl.rotation.y = -PI / 2.0
+	var gl2 := _label("ГАРАЖИ", Vector3(66.3, 6.6, gz), 110, Color(1, 0.85, 0.3), 0.012)
+	gl2.rotation.y = PI / 2.0
+	gl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	gl2.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	# ворота-сетка по бокам въезда и будка охраны
+	_prop("garages", "gate_chainlink", Vector3(70, 0, gz - 6.0), PI / 2.0, 0.95, 120.0)
+	_prop("garages", "gate_chainlink", Vector3(70, 0, gz + 6.0), PI / 2.0, 0.95, 120.0)
+	_prop("garages", "guard_booth", Vector3(70, 0, gz + 11.0), -PI / 2.0, 0.95, 120.0)
+	# два ряда гаражей
+	for k in range(3):
+		var x := gx - 3.0 + float(k) * 9.0
+		_prop("garages", "garage_block", Vector3(x, 0, gz - 9.0), 0.0, 0.97, 140.0)
+		_prop("garages", "garage_block", Vector3(x, 0, gz + 9.0), PI, 0.97, 140.0)
+	_prop("garages", "garage_workshop", Vector3(gx + 22.0, 0, gz), -PI / 2.0, 0.95, 140.0)
+	_label("МАСТЕРСКАЯ КЕШИ", Vector3(gx + 17.5, 6.2, gz), 70, Color(1, 0.85, 0.2), 0.01)
+	_prop("garages", "shed", Vector3(gx - 14.0, 0, gz - 9.0), 0.0, 0.95, 110.0)
+	# задняя стена с граффити
+	for k in range(4):
+		_prop("garages", "graffiti_wall", Vector3(gx - 6.0 + float(k) * 6.2, 0, gz - 15.5), 0.0, 0.95, 120.0)
+	# мелочь
+	_prop("garages", "bench_graffiti", Vector3(gx - 8.0, 0, gz + 2.0), 0.0, 0.9, 90.0)
+	_prop("garages", "bins", Vector3(gx + 12.0, 0, gz + 14.0), PI, 0.9, 90.0)
+	_prop("garages", "trash_can", Vector3(gx - 11.0, 0, gz - 2.0), 0.0, 0.9, 70.0)
+	_prop("garages", "trash_can", Vector3(gx + 8.0, 0, gz + 3.0), 0.0, 0.9, 70.0)
+	for lp in [Vector2(76, gz - 4.0), Vector2(gx, gz + 1.0), Vector2(gx + 16.0, gz - 4.0)]:
+		_lamp_post(lp.x, lp.y)
+	for cpx in [Vector3(gx - 6, 0.8, gz), Vector3(gx + 4, 0.8, gz + 3), Vector3(gx + 12, 0.8, gz - 2), Vector3(gx, 0.8, gz - 4), Vector3(75, 0.8, gz)]:
+		_add_coin(cpx)
+
+func _park_models(cx: float) -> void:
+	_prop("skatepark", "park_gate", Vector3(cx, 0, 11), 0.0, 0.0, 130.0)
+	for p in [Vector3(cx - 24, 0, 9), Vector3(cx + 24, 0, 9), Vector3(cx - 24, 0, -29), Vector3(cx + 24, 0, -29)]:
+		_prop("skatepark", "flowerbed", p, 0.0, 0.9, 100.0)
+	_prop("skatepark", "ledge", Vector3(cx - 4, 0, 2), PI / 2.0, 0.95, 100.0)
+	_prop("skatepark", "ledge", Vector3(cx + 6, 0, 2), PI / 2.0, 0.95, 100.0)
+	_prop("skatepark", "rail", Vector3(cx + 3, 0, -26), 0.0, 0.9, 100.0)
+	_prop_tri("skatepark", "bowl", Vector3(cx + 13, 0, -6), 0.0, 120.0)
+	_prop_tri("skatepark", "skate_stairs", Vector3(cx + 2, 0, -20), 0.0, 120.0)
+	_prop_tri("skatepark", "kicker", Vector3(cx - 7, 0, -3), -PI / 2.0, 120.0)
 
 # ---------- заборы и кусты ----------
 var bush_mesh: SphereMesh
@@ -3952,6 +4063,7 @@ func _container(p: Vector3, along_x: bool, c: Color) -> void:
 	_skin(_box(p, size, Color.WHITE), "corr", 3.0, c)
 
 func _build_port() -> void:
+	var PM := _has_pack("port")
 	# дорога в порт
 	_skin(_box(Vector3(-5, 0.025, 46.5), Vector3(7, 0.05, 33), Color.WHITE, false), "asphalt", 6.0)
 	for k in range(6):
@@ -3984,20 +4096,21 @@ func _build_port() -> void:
 		_skin(_box(Vector3(gx, 3.2, 60.5), Vector3(0.5, 6.4, 0.5), Color.WHITE, false), "concrete", 3.0)
 	_box(Vector3(-5, 6.5, 60.5), Vector3(10.2, 1.4, 0.4), Color(0.15, 0.3, 0.55), false)
 	_label("ПОРТ", Vector3(-5, 6.5, 60.8), 110, Color(1, 0.95, 0.7), 0.012)
-	# склады
-	var wh := [[Vector3(-27, 4.0, 72), Color(0.35, 0.5, 0.75), "СКЛАД №1"], [Vector3(-27, 4.0, 92), Color(0.75, 0.38, 0.3), "СКЛАД №2"]]
-	for w in wh:
-		var wp: Vector3 = w[0]
-		_skin(_box(wp, Vector3(18, 8, 14), Color.WHITE), "corr", 3.0, w[1])
-		var rf := MeshInstance3D.new()
-		var rp := PrismMesh.new()
-		rp.size = Vector3(18.8, 2.2, 14.8)
-		rf.mesh = rp
-		rf.material_override = _mat(Color(0.3, 0.3, 0.34))
-		rf.position = wp + Vector3(0, 5.1, 0)
-		add_child(rf)
-		_box(wp + Vector3(9.05, -1.0, 0), Vector3(0.1, 5.0, 6.0), Color(0.22, 0.24, 0.28), false)
-		_label(str(w[2]), wp + Vector3(9.6, 4.6, 0), 80, Color(1, 1, 1), 0.01)
+	if not PM:
+		# склады
+		var wh := [[Vector3(-27, 4.0, 72), Color(0.35, 0.5, 0.75), "СКЛАД №1"], [Vector3(-27, 4.0, 92), Color(0.75, 0.38, 0.3), "СКЛАД №2"]]
+		for w in wh:
+			var wp: Vector3 = w[0]
+			_skin(_box(wp, Vector3(18, 8, 14), Color.WHITE), "corr", 3.0, w[1])
+			var rf := MeshInstance3D.new()
+			var rp := PrismMesh.new()
+			rp.size = Vector3(18.8, 2.2, 14.8)
+			rf.mesh = rp
+			rf.material_override = _mat(Color(0.3, 0.3, 0.34))
+			rf.position = wp + Vector3(0, 5.1, 0)
+			add_child(rf)
+			_box(wp + Vector3(9.05, -1.0, 0), Vector3(0.1, 5.0, 6.0), Color(0.22, 0.24, 0.28), false)
+			_label(str(w[2]), wp + Vector3(9.6, 4.6, 0), 80, Color(1, 1, 1), 0.01)
 	# контейнеры
 	var cc := [Color(0.8, 0.25, 0.2), Color(0.2, 0.45, 0.75), Color(0.9, 0.7, 0.15), Color(0.25, 0.6, 0.4), Color(0.85, 0.5, 0.2), Color(0.5, 0.3, 0.65)]
 	for r in range(3):
@@ -4015,26 +4128,28 @@ func _build_port() -> void:
 			_container(Vector3(cx2, 1.3, cz2), false, cc[(ci2 + r2 * 2) % cc.size()])
 	for k in range(5):
 		_crate(Vector3(2.5 + float(k % 2) * 1.2, 0.6 + float(k / 2) * 1.2, 66.5 + float(k) * 0.3), Vector3(1.1, 1.1, 1.1), Color(0.95, 0.85, 0.75))
-	var barrel := CylinderMesh.new()
-	barrel.top_radius = 0.4
-	barrel.bottom_radius = 0.4
-	barrel.height = 1.0
-	barrel.radial_segments = 10
-	for k2 in range(6):
-		var bm := MeshInstance3D.new()
-		bm.mesh = barrel
-		bm.material_override = _mat(Color(0.2, 0.4, 0.7) if k2 % 2 == 0 else Color(0.75, 0.25, 0.2), 0.6)
-		bm.position = Vector3(48.0 + float(k2 % 3) * 0.9, 0.5, 98.0 + float(k2 / 3) * 0.9)
-		add_child(bm)
-	# кран
-	var yc := Color(0.95, 0.75, 0.1)
-	for lx in [30.0, 40.0]:
-		for lz in [98.0, 102.0]:
-			_box(Vector3(lx, 7.0, lz), Vector3(0.8, 14.0, 0.8), yc, true)
-	_box(Vector3(35, 14.2, 100), Vector3(11, 1.0, 5), yc, false)
-	_box(Vector3(35, 14.4, 109), Vector3(1.4, 1.0, 26), Color(0.8, 0.2, 0.15), false)
-	_box(Vector3(35, 12.0, 106), Vector3(0.1, 4.0, 0.1), Color(0.15, 0.15, 0.15), false)
-	_box(Vector3(35, 10.0, 106), Vector3(1.2, 0.8, 1.2), Color(0.85, 0.85, 0.85), false)
+	if not PM:
+		var barrel := CylinderMesh.new()
+		barrel.top_radius = 0.4
+		barrel.bottom_radius = 0.4
+		barrel.height = 1.0
+		barrel.radial_segments = 10
+		for k2 in range(6):
+			var bm := MeshInstance3D.new()
+			bm.mesh = barrel
+			bm.material_override = _mat(Color(0.2, 0.4, 0.7) if k2 % 2 == 0 else Color(0.75, 0.25, 0.2), 0.6)
+			bm.position = Vector3(48.0 + float(k2 % 3) * 0.9, 0.5, 98.0 + float(k2 / 3) * 0.9)
+			add_child(bm)
+	if not PM:
+		# кран
+		var yc := Color(0.95, 0.75, 0.1)
+		for lx in [30.0, 40.0]:
+			for lz in [98.0, 102.0]:
+				_box(Vector3(lx, 7.0, lz), Vector3(0.8, 14.0, 0.8), yc, true)
+		_box(Vector3(35, 14.2, 100), Vector3(11, 1.0, 5), yc, false)
+		_box(Vector3(35, 14.4, 109), Vector3(1.4, 1.0, 26), Color(0.8, 0.2, 0.15), false)
+		_box(Vector3(35, 12.0, 106), Vector3(0.1, 4.0, 0.1), Color(0.15, 0.15, 0.15), false)
+		_box(Vector3(35, 10.0, 106), Vector3(1.2, 0.8, 1.2), Color(0.85, 0.85, 0.85), false)
 	# фонари
 	for lp in [Vector3(-12, 0, 66), Vector3(2, 0, 80), Vector3(2, 0, 98), Vector3(60, 0, 80), Vector3(60, 0, 98), Vector3(-12, 0, 100)]:
 		_box(lp + Vector3(0, 3.0, 0), Vector3(0.15, 6.0, 0.15), Color(0.25, 0.25, 0.3), false)
@@ -4050,32 +4165,35 @@ func _build_port() -> void:
 		bmi.material_override = _mat(Color(0.15, 0.15, 0.17))
 		bmi.position = Vector3(-30.0 + float(bp) * 14.0, 0.6, 102.6)
 		add_child(bmi)
-	# корабль
-	ship = Node3D.new()
-	ship.position = Vector3(8, 0, 126)
-	add_child(ship)
-	var hull := _box(Vector3(0, 1.2, 0), Vector3(14, 5.0, 46), Color(0.55, 0.12, 0.12), false)
-	hull.reparent(ship, false)
-	hull.position = Vector3(0, 1.2, 0)
-	var parts := [[Vector3(0, 3.8, 16), Vector3(9, 5, 8), Color(0.95, 0.95, 0.95)], [Vector3(0, 7.2, 16), Vector3(6, 2.5, 6), Color(0.9, 0.9, 0.92)],
-		[Vector3(0, 3.8, -12), Vector3(10, 0.4, 20), Color(0.3, 0.32, 0.36)]]
-	for pt in parts:
-		var nb := _box(pt[0], pt[1], pt[2], false)
-		nb.reparent(ship, false)
-		nb.position = pt[0]
-	for ci3 in range(6):
-		var cb := _box(Vector3(-2.6 + float(ci3 % 2) * 5.2, 5.4, -18.0 + float(ci3 / 2) * 6.5), Vector3(2.5, 2.6, 6.0), cc[ci3 % cc.size()], false)
-		cb.reparent(ship, false)
-		cb.position = Vector3(-2.6 + float(ci3 % 2) * 5.2, 5.4, -18.0 + float(ci3 / 2) * 6.5)
-	var fn := CylinderMesh.new()
-	fn.top_radius = 0.9
-	fn.bottom_radius = 1.2
-	fn.height = 3.5
-	var fi := MeshInstance3D.new()
-	fi.mesh = fn
-	fi.material_override = _mat(Color(0.85, 0.2, 0.15))
-	fi.position = Vector3(0, 10.2, 17)
-	ship.add_child(fi)
+	if not PM:
+		# корабль
+		ship = Node3D.new()
+		ship.position = Vector3(8, 0, 126)
+		add_child(ship)
+		var hull := _box(Vector3(0, 1.2, 0), Vector3(14, 5.0, 46), Color(0.55, 0.12, 0.12), false)
+		hull.reparent(ship, false)
+		hull.position = Vector3(0, 1.2, 0)
+		var parts := [[Vector3(0, 3.8, 16), Vector3(9, 5, 8), Color(0.95, 0.95, 0.95)], [Vector3(0, 7.2, 16), Vector3(6, 2.5, 6), Color(0.9, 0.9, 0.92)],
+			[Vector3(0, 3.8, -12), Vector3(10, 0.4, 20), Color(0.3, 0.32, 0.36)]]
+		for pt in parts:
+			var nb := _box(pt[0], pt[1], pt[2], false)
+			nb.reparent(ship, false)
+			nb.position = pt[0]
+		for ci3 in range(6):
+			var cb := _box(Vector3(-2.6 + float(ci3 % 2) * 5.2, 5.4, -18.0 + float(ci3 / 2) * 6.5), Vector3(2.5, 2.6, 6.0), cc[ci3 % cc.size()], false)
+			cb.reparent(ship, false)
+			cb.position = Vector3(-2.6 + float(ci3 % 2) * 5.2, 5.4, -18.0 + float(ci3 / 2) * 6.5)
+		var fn := CylinderMesh.new()
+		fn.top_radius = 0.9
+		fn.bottom_radius = 1.2
+		fn.height = 3.5
+		var fi := MeshInstance3D.new()
+		fi.mesh = fn
+		fi.material_override = _mat(Color(0.85, 0.2, 0.15))
+		fi.position = Vector3(0, 10.2, 17)
+		ship.add_child(fi)
+	if PM:
+		_port_models()
 	# чайки
 	for gi in range(5):
 		var g := _make_bird("gull", Vector3(0, 0, 0))
