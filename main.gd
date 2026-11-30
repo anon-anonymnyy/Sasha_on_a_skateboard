@@ -508,10 +508,11 @@ func _kicker(x: float, z: float, w: float, ry: float, c: Color, y := 0.3) -> voi
 
 func _build_skatepark() -> void:
 	var cx := 80.0
+	var PM := _has_pack("skatepark")
 	# площадка
-	_box(Vector3(cx, 0.03, -10), Vector3(52, 0.06, 42), Color(0.62, 0.62, 0.66))
+	_box(Vector3(cx, 0.03, -10), Vector3(52, 0.06, 42), Color(0.68, 0.64, 0.58) if PM else Color(0.62, 0.62, 0.66))
 	# низкая стенка по периметру, въезд со стороны улицы
-	var wc := Color(0.5, 0.5, 0.55)
+	var wc := Color(0.58, 0.54, 0.5) if PM else Color(0.5, 0.5, 0.55)
 	_box(Vector3(cx, 0.4, -31), Vector3(52, 0.8, 0.4), wc)
 	_box(Vector3(cx - 26, 0.4, -10), Vector3(0.4, 0.8, 42), wc)
 	_box(Vector3(cx + 26, 0.4, -10), Vector3(0.4, 0.8, 42), wc)
@@ -531,24 +532,25 @@ func _build_skatepark() -> void:
 		_box(Vector3(cx - 4, 2.0, 11), Vector3(0.3, 4.0, 0.3), Color(0.3, 0.3, 0.35), false)
 		_box(Vector3(cx + 4, 2.0, 11), Vector3(0.3, 4.0, 0.3), Color(0.3, 0.3, 0.35), false)
 	# большие рампы-четвертьпайпы
-	_quarter(Vector3(cx, 0.06, -26), 0.0, 16.0, 2.2, Color(0.7, 0.45, 0.3))
-	_quarter(Vector3(cx - 22, 0.06, -10), PI / 2.0, 14.0, 2.2, Color(0.35, 0.5, 0.75))
-	_quarter(Vector3(cx + 22, 0.06, -10), -PI / 2.0, 14.0, 2.2, Color(0.35, 0.5, 0.75))
+	_quarter(Vector3(cx, 0.06, -26), 0.0, 16.0, 2.2, Color(0.66, 0.5, 0.4) if PM else Color(0.7, 0.45, 0.3))
+	_quarter(Vector3(cx - 22, 0.06, -10), PI / 2.0, 14.0, 2.2, Color(0.62, 0.55, 0.48) if PM else Color(0.35, 0.5, 0.75))
+	_quarter(Vector3(cx + 22, 0.06, -10), -PI / 2.0, 14.0, 2.2, Color(0.62, 0.55, 0.48) if PM else Color(0.35, 0.5, 0.75))
 	# фанбокс по центру
-	_box(Vector3(cx, 0.35, -10), Vector3(8, 0.7, 5), Color(0.85, 0.7, 0.3))
+	_box(Vector3(cx, 0.35, -10), Vector3(8, 0.7, 5), Color(0.72, 0.62, 0.48) if PM else Color(0.85, 0.7, 0.3))
 	_kicker(cx, -6.05, 5.0, 0.0, Color(0.7, 0.55, 0.35), 0.17)
 	_kicker(cx, -13.95, 5.0, PI, Color(0.7, 0.55, 0.35), 0.17)
-	# лесенка с перилами
-	for i in range(4):
-		_box(Vector3(cx + 12, 0.15 + i * 0.3, -18 - i * 1.2), Vector3(4, 0.3 + i * 0.3, 1.2), Color(0.55, 0.55, 0.6))
-	_box(Vector3(cx + 14.3, 0.9, -19.8), Vector3(0.1, 0.1, 5.0), Color(0.8, 0.2, 0.2), true, Vector3(0.24, 0, 0))
-	# рейлы
-	_box(Vector3(cx - 12, 0.55, -18), Vector3(8, 0.1, 0.1), Color(0.8, 0.2, 0.2))
-	_box(Vector3(cx - 15.5, 0.27, -18), Vector3(0.1, 0.55, 0.1), Color(0.3, 0.3, 0.35), false)
-	_box(Vector3(cx - 8.5, 0.27, -18), Vector3(0.1, 0.55, 0.1), Color(0.3, 0.3, 0.35), false)
-	# банк-рампа и мэнуал-пад
-	_box(Vector3(cx - 14, 0.2, -2), Vector3(6, 0.4, 3), Color(0.6, 0.6, 0.65))
-	_kicker(cx - 14, 0.95, 6.0, 0.0, Color(0.7, 0.55, 0.35), -0.13)
+	if not PM:
+		# лесенка с перилами
+		for i in range(4):
+			_box(Vector3(cx + 12, 0.15 + i * 0.3, -18 - i * 1.2), Vector3(4, 0.3 + i * 0.3, 1.2), Color(0.55, 0.55, 0.6))
+		_box(Vector3(cx + 14.3, 0.9, -19.8), Vector3(0.1, 0.1, 5.0), Color(0.8, 0.2, 0.2), true, Vector3(0.24, 0, 0))
+		# рейлы
+		_box(Vector3(cx - 12, 0.55, -18), Vector3(8, 0.1, 0.1), Color(0.8, 0.2, 0.2))
+		_box(Vector3(cx - 15.5, 0.27, -18), Vector3(0.1, 0.55, 0.1), Color(0.3, 0.3, 0.35), false)
+		_box(Vector3(cx - 8.5, 0.27, -18), Vector3(0.1, 0.55, 0.1), Color(0.3, 0.3, 0.35), false)
+		# банк-рампа и мэнуал-пад
+		_box(Vector3(cx - 14, 0.2, -2), Vector3(6, 0.4, 3), Color(0.6, 0.6, 0.65))
+		_kicker(cx - 14, 0.95, 6.0, 0.0, Color(0.7, 0.55, 0.35), -0.13)
 	# входные кикеры
 	_kicker(cx + 12, 4.0, 4.0, 0.0, Color(0.7, 0.55, 0.35))
 	# монеты
@@ -1361,7 +1363,7 @@ func _build_market() -> void:
 	_box(Vector3(-50, 4.0, 31.5), Vector3(16.6, 0.3, 0.3), Color(0.35, 0.25, 0.2), false)
 	_label("РЫНОК", Vector3(-50, 5.2, 31.5), 160, Color(1, 0.85, 0.2))
 	_market_extra()
-	_label("ЛАВКА У ГОШИ", Vector3(-50, 3.5, 39.0), 110, Color(1, 1, 1), 0.009)
+	_label("ЛАВКА У ГОШИ", Vector3(-50, 3.6, 39.0), 80, Color(1, 1, 1), 0.008, 30.0)
 	if _prop("market", "pallets_tarp", Vector3(-67.4, 0, 50.4), 0.3, 0.9, 70.0) != null:
 		_prop("market", "tires", Vector3(-65.4, 0, 51.4), 0.6, 0.8, 70.0)
 		_prop("market", "barrels_pallet", Vector3(-33.6, 0, 51.8), -0.3, 0.9, 70.0)
@@ -1820,6 +1822,15 @@ func _mini_draw() -> void:
 	_mm_rect(-112, -50, -96, -40, Color(0.6, 0.55, 0.5))
 	_mm_rect(-59, -50, -49, -42, Color(0.65, 0.4, 0.3))
 	_mm_rect(-83, -93, -73, -83, Color(0.35, 0.55, 0.75))
+	if _has_pack("garages"):
+		_mm_rect(47, -88, 53, 11, Color(0.25, 0.25, 0.28))
+		_mm_rect(50, -91, 110, -85, Color(0.25, 0.25, 0.28))
+		_mm_rect(72, -105, 118, -71, Color(0.62, 0.63, 0.65))
+		for gk in range(3):
+			var gbx := 92.0 + float(gk) * 9.0
+			_mm_rect(gbx - 4.0, -101.0, gbx + 4.0, -97.0, Color(0.7, 0.4, 0.3))
+			_mm_rect(gbx - 4.0, -79.0, gbx + 4.0, -75.0, Color(0.7, 0.4, 0.3))
+		_mm_rect(112, -92, 118, -84, Color(0.8, 0.7, 0.45))
 	for id in npcs.keys():
 		var n: Node3D = npcs[id]["node"]
 		mini.draw_circle(_mm(n.global_position), 4.0, Color(1, 0.6, 0.2))
@@ -3228,7 +3239,7 @@ func _stall_m(model: String, x: float, z: float, face: float, col: Color, nm: St
 		var hh := 3.0
 		if n is MeshInstance3D:
 			hh = (n as MeshInstance3D).get_aabb().size.y
-		_label(nm, Vector3(x, hh + 0.4, z), 56, Color(1, 1, 1), 0.01, 24.0)
+		_label(nm, Vector3(x, hh + 0.4, z), 44, Color(1, 1, 1), 0.008, 18.0)
 
 func _lamp_post(x: float, z: float) -> void:
 	var pm := MeshInstance3D.new()
@@ -3900,6 +3911,8 @@ func _park_models(cx: float) -> void:
 	_prop("skatepark", "ledge", Vector3(cx - 4, 0, 2), PI / 2.0, 0.95, 100.0)
 	_prop("skatepark", "ledge", Vector3(cx + 6, 0, 2), PI / 2.0, 0.95, 100.0)
 	_prop("skatepark", "rail", Vector3(cx + 3, 0, -26), 0.0, 0.9, 100.0)
+	_prop("skatepark", "rail", Vector3(cx - 12, 0, -18), 0.0, 0.9, 100.0)
+	_prop("skatepark", "funbox", Vector3(cx - 14, 0, -2), 0.0, 0.95, 100.0)
 	_prop_tri("skatepark", "bowl", Vector3(cx + 13, 0, -6), 0.0, 120.0)
 	_prop_tri("skatepark", "skate_stairs", Vector3(cx + 2, 0, -20), 0.0, 120.0)
 	_prop_tri("skatepark", "kicker", Vector3(cx - 7, 0, -3), -PI / 2.0, 120.0)
