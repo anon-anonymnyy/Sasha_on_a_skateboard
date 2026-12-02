@@ -620,12 +620,57 @@ func _spawn_model(id: String) -> void:
 		for n in anim.get_animation_list():
 			var a: Animation = anim.get_animation(n)
 			a.loop_mode = Animation.LOOP_LINEAR if (n in LOOPING) else Animation.LOOP_NONE
+	_fix_run(model)
 	cur_anim = ""
 	_play("idle")
 	if shop_id != "":
 		_spawn_rival()
 		_m_labels()
 	_save()
+
+# Новый цикл бега: умеренный шаг, ноги параллельно, руки согнуты (заменяет клип "run" из GLB)
+func _fix_run(root: Node) -> void:
+	var ap := root.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	var sk := root.find_child("Skeleton3D", true, false) as Skeleton3D
+	if ap == null or sk == null or not ap.has_animation("run"):
+		return
+	var a: Animation = ap.get_animation("run")
+	var N := 16
+	for ti in range(a.get_track_count()):
+		if a.track_get_type(ti) != Animation.TYPE_ROTATION_3D:
+			continue
+		var bn := String(a.track_get_path(ti).get_concatenated_subnames())
+		var bi := sk.find_bone(bn)
+		if bi < 0:
+			continue
+		var side := 1.0 if bn.ends_with("_L") else -1.0
+		var base := bn.trim_suffix("_L").trim_suffix("_R")
+		if not (base in ["UpperLeg", "LowerLeg", "Foot", "Toes", "UpperArm", "LowerArm", "Hips", "Spine", "Chest", "Head"]):
+			continue
+		while a.track_get_key_count(ti) > 0:
+			a.track_remove_key(ti, 0)
+		var rest := sk.get_bone_rest(bi).basis.get_rotation_quaternion()
+		for k in range(N + 1):
+			var w := TAU * float(k) / float(N)
+			var s := sin(w)
+			var c := cos(w)
+			var S := s * side
+			var C := c * side
+			var e := Vector3.ZERO
+			var hip := -34.0 * S - 4.0
+			var knee := 14.0 + 80.0 * pow(maxf(0.0, C), 1.2)
+			match base:
+				"UpperLeg": e = Vector3(hip, 0, 0)
+				"LowerLeg": e = Vector3(knee, 0, 0)
+				"Foot": e = Vector3(-(hip + knee) * 0.7, 0, 0)
+				"UpperArm": e = Vector3(42.0 * S, 0, 8.0 * side)
+				"LowerArm": e = Vector3(-(88.0 + 10.0 * S), 0, 0)
+				"Hips": e = Vector3(0, -5.0 * s, 0)
+				"Spine": e = Vector3(8.0, 4.0 * s, 0)
+				"Chest": e = Vector3(0, 3.0 * s, 0)
+				"Head": e = Vector3(-6.4, -4.0 * s, 0)
+			var q := Quaternion.from_euler(Vector3(deg_to_rad(e.x), deg_to_rad(e.y), deg_to_rad(e.z)))
+			a.rotation_track_insert_key(ti, a.length * float(k) / float(N), rest * q)
 
 func _attach_cap(id: String) -> void:
 	var skel := model.find_child("Skeleton3D", true, false) as Skeleton3D
@@ -1822,7 +1867,7 @@ func _mini_draw() -> void:
 	_mm_rect(-112, -50, -96, -40, Color(0.6, 0.55, 0.5))
 	_mm_rect(-59, -50, -49, -42, Color(0.65, 0.4, 0.3))
 	_mm_rect(-83, -93, -73, -83, Color(0.35, 0.55, 0.75))
-	if _has_pack("garages"):
+	if true:
 		_mm_rect(47, -88, 53, 11, Color(0.25, 0.25, 0.28))
 		_mm_rect(50, -91, 110, -85, Color(0.25, 0.25, 0.28))
 		_mm_rect(72, -105, 118, -71, Color(0.62, 0.63, 0.65))
@@ -3858,7 +3903,727 @@ func _port_models() -> void:
 		sm.position = Vector3(0, -0.8, 0)
 		sh.add_child(sm)
 
+# ============ ПРОЦЕДУРНЫЙ МИР: сборщик мешей ============
+class MB:
+	var d: Dictionary = {}
+	var xf: Transform3D = Transform3D.IDENTITY
+
+	func _s(key: String) -> Dictionary:
+		if not d.has(key):
+			d[key] = {"v": PackedVector3Array(), "n": PackedVector3Array(), "u": PackedVector2Array(), "c": PackedColorArray(), "i": PackedInt32Array()}
+		return d[key]
+
+	func _add(key: String, p: Array, n: Vector3, uv: Array, col: Color) -> void:
+		var s := _s(key)
+		var b: int = s["v"].size()
+		for k in range(4):
+			s["v"].append(p[k])
+			s["n"].append(n)
+			s["u"].append(uv[k])
+			s["c"].append(col)
+		s["i"].append_array(PackedInt32Array([b, b + 2, b + 1, b, b + 3, b + 2]))
+
+	func box(key: String, c: Vector3, s: Vector3, rot := Vector3.ZERO, tile := 3.0, col := Color.WHITE) -> void:
+		boxb(key, c, s, Basis.from_euler(rot), tile, col)
+
+	func boxb(key: String, c: Vector3, s: Vector3, bs: Basis, tile: float, col: Color) -> void:
+		var h := s * 0.5
+		var faces := [
+			[Vector3(0, 0, 1), Vector3(1, 0, 0), Vector3(0, 1, 0)],
+			[Vector3(0, 0, -1), Vector3(-1, 0, 0), Vector3(0, 1, 0)],
+			[Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0)],
+			[Vector3(-1, 0, 0), Vector3(0, 0, 1), Vector3(0, 1, 0)],
+			[Vector3(0, 1, 0), Vector3(1, 0, 0), Vector3(0, 0, -1)],
+			[Vector3(0, -1, 0), Vector3(1, 0, 0), Vector3(0, 0, 1)]]
+		for f in faces:
+			var n: Vector3 = f[0]
+			var r: Vector3 = f[1]
+			var u: Vector3 = f[2]
+			var hn := absf(n.dot(h))
+			var hr := absf(r.dot(h))
+			var hu := absf(u.dot(h))
+			var pts: Array = []
+			var uvs: Array = []
+			var wn := (xf.basis * bs * n).normalized()
+			for k in range(4):
+				var sr := -1.0 if (k == 0 or k == 3) else 1.0
+				var su := -1.0 if k < 2 else 1.0
+				var wp := xf * (c + bs * (n * hn + r * (sr * hr) + u * (su * hu)))
+				pts.append(wp)
+				if absf(wn.x) > 0.6:
+					uvs.append(Vector2(wp.z, -wp.y) / tile)
+				elif absf(wn.z) > 0.6:
+					uvs.append(Vector2(wp.x, -wp.y) / tile)
+				else:
+					uvs.append(Vector2(wp.x, wp.z) / tile)
+			_add(key, pts, wn, uvs, col)
+
+	# вертикальная панель, лицом к локальному +z (поворот ry)
+	func panel(key: String, c: Vector3, w: float, h: float, ry := 0.0, col := Color.WHITE, rx := 0.0) -> void:
+		var bs := Basis.from_euler(Vector3(rx, ry, 0.0))
+		var loc := [Vector3(-w / 2, -h / 2, 0), Vector3(w / 2, -h / 2, 0), Vector3(w / 2, h / 2, 0), Vector3(-w / 2, h / 2, 0)]
+		var pts: Array = []
+		for p in loc:
+			pts.append(xf * (c + bs * (p as Vector3)))
+		_add(key, pts, (xf.basis * bs * Vector3(0, 0, 1)).normalized(), [Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 0)], col)
+
+	func beam(key: String, a: Vector3, b: Vector3, t: float, col := Color.WHITE, tile := 3.0) -> void:
+		var dir := b - a
+		var up := Vector3.UP if absf(dir.normalized().y) < 0.99 else Vector3.RIGHT
+		var bs := Basis.looking_at(dir, up)
+		boxb(key, (a + b) * 0.5, Vector3(t, t, dir.length()), bs, tile, col)
+
+	func cyl(key: String, c: Vector3, r: float, h: float, seg := 10, tile := 3.0, col := Color.WHITE, r2 := -1.0, cap := true) -> void:
+		var rt := r if r2 < 0.0 else r2
+		var circ := TAU * r
+		for i in range(seg):
+			var a0 := TAU * float(i) / float(seg)
+			var a1 := TAU * float(i + 1) / float(seg)
+			var d0 := Vector3(cos(a0), 0, sin(a0))
+			var d1 := Vector3(cos(a1), 0, sin(a1))
+			var pts := [xf * (c + d1 * r + Vector3(0, -h / 2, 0)), xf * (c + d0 * r + Vector3(0, -h / 2, 0)), xf * (c + d0 * rt + Vector3(0, h / 2, 0)), xf * (c + d1 * rt + Vector3(0, h / 2, 0))]
+			var u0 := float(i) / float(seg) * circ / tile
+			var u1 := float(i + 1) / float(seg) * circ / tile
+			var vv := h / tile
+			var nrm := (xf.basis * ((d0 + d1) * 0.5)).normalized()
+			_add(key, pts, nrm, [Vector2(u1, vv), Vector2(u0, vv), Vector2(u0, 0), Vector2(u1, 0)], col)
+		if cap:
+			disc(key, c + Vector3(0, h / 2, 0), rt, rt, col, seg)
+
+	# плоский эллипс, смотрит вверх
+	func disc(key: String, c: Vector3, rx: float, rz: float, col := Color.WHITE, seg := 14, tile := 3.0) -> void:
+		var s := _s(key)
+		var b: int = s["v"].size()
+		var nn := (xf.basis * Vector3.UP).normalized()
+		var wc := xf * c
+		s["v"].append(wc)
+		s["n"].append(nn)
+		s["u"].append(Vector2(wc.x, wc.z) / tile)
+		s["c"].append(col)
+		for i in range(seg):
+			var a := TAU * float(i) / float(seg)
+			var wp := xf * (c + Vector3(cos(a) * rx, 0, sin(a) * rz))
+			s["v"].append(wp)
+			s["n"].append(nn)
+			s["u"].append(Vector2(wp.x, wp.z) / tile)
+			s["c"].append(col)
+		for i in range(seg):
+			var i1 := (i + 1) % seg
+			s["i"].append_array(PackedInt32Array([b, b + 1 + i, b + 1 + i1]))
+
+	func commit(parent: Node3D, mf: Callable, vis := 150.0) -> void:
+		for key in d.keys():
+			var s: Dictionary = d[key]
+			if s["v"].size() == 0:
+				continue
+			var arr: Array = []
+			arr.resize(Mesh.ARRAY_MAX)
+			arr[Mesh.ARRAY_VERTEX] = s["v"]
+			arr[Mesh.ARRAY_NORMAL] = s["n"]
+			arr[Mesh.ARRAY_TEX_UV] = s["u"]
+			arr[Mesh.ARRAY_COLOR] = s["c"]
+			arr[Mesh.ARRAY_INDEX] = s["i"]
+			var am := ArrayMesh.new()
+			am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+			var mi := MeshInstance3D.new()
+			mi.mesh = am
+			mi.material_override = mf.call(key)
+			mi.visibility_range_end = vis
+			parent.add_child(mi)
+		d.clear()
+
+# ============ ПРОЦЕДУРНЫЕ ТЕКСТУРЫ (рисуются кодом, кэшируются на диск) ============
+const PTV := "pt3"
+var pmat_cache: Dictionary = {}
+
+func _seam(sd: int, freq: float, n: int, oct := 3) -> PackedByteArray:
+	var nz := FastNoiseLite.new()
+	nz.seed = sd
+	nz.frequency = freq
+	nz.fractal_octaves = oct
+	var im := nz.get_seamless_image(n, n)
+	return im.get_data()
+
+func _hh(a: int, b: int) -> float:
+	return fposmod(sin(float(a) * 12.9898 + float(b) * 78.233) * 43758.5453, 1.0)
+
+func _disc_px(img: Image, cx: float, cy: float, r: float, col: Color) -> void:
+	var x0 := maxi(0, int(cx - r))
+	var x1 := mini(img.get_width() - 1, int(cx + r))
+	var y0 := maxi(0, int(cy - r))
+	var y1 := mini(img.get_height() - 1, int(cy + r))
+	for yy in range(y0, y1 + 1):
+		for xx in range(x0, x1 + 1):
+			var dx := float(xx) - cx
+			var dy := float(yy) - cy
+			if dx * dx + dy * dy <= r * r:
+				img.set_pixel(xx, yy, col)
+
+func _ptex(kind: String) -> ImageTexture:
+	var ck := "p_" + kind
+	if tex_cache.has(ck):
+		return tex_cache[ck]
+	var path := "user://%s_%s.png" % [PTV, kind]
+	var img: Image = null
+	if not OS.has_environment("NOCACHE") and FileAccess.file_exists(path):
+		img = Image.load_from_file(path)
+	if img == null:
+		img = _ptex_draw(kind)
+		if not OS.has_environment("NOCACHE"):
+			img.save_png(path)
+	img.generate_mipmaps()
+	var t := ImageTexture.create_from_image(img)
+	tex_cache[ck] = t
+	return t
+
+func _ptex_draw(kind: String) -> Image:
+	var n := 256
+	if kind.begins_with("door") or kind in ["plank", "metal", "win_l", "win_d", "leaf", "shop_in", "apt"]:
+		n = 128
+	if kind == "chain":
+		n = 64
+	if kind == "stripe":
+		n = 64
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	var nb := _seam(3, 0.03, n)
+	var nf := _seam(9, 0.2, n)
+	var nm := _seam(21, 0.06, n)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(kind)
+	for y in range(n):
+		for x in range(n):
+			var v := float(nb[y * n + x]) / 255.0
+			var f := float(nf[y * n + x]) / 255.0
+			var m := float(nm[y * n + x]) / 255.0
+			var c := Color(1, 1, 1, 1)
+			match kind:
+				"brick":
+					var row := y / 16
+					var xx := (x + (row % 2) * 16) % n
+					var bx := xx % 32
+					var by := y % 16
+					var hb := _hh(row, xx / 32)
+					c = Color(0.60 + 0.14 * hb, 0.26 + 0.07 * hb, 0.17 + 0.05 * hb) * (0.8 + 0.34 * v) * (0.9 + 0.2 * f)
+					if bx < 2 or by < 2:
+						c = Color(0.66, 0.63, 0.58) * (0.82 + 0.25 * f)
+					elif bx == 2 or by == 2:
+						c *= 0.86
+					if hb > 0.92:
+						c *= 0.72
+					c.a = 1.0
+				"gbrick":
+					var row2 := y / 32
+					var xx2 := (x + (row2 % 2) * 32) % n
+					c = Color(0.72, 0.64, 0.54) * (0.78 + 0.42 * v) * (0.93 + 0.12 * f)
+					if xx2 % 64 < 1 or y % 32 < 1:
+						c = Color(0.5, 0.45, 0.4)
+					if m > 0.68:
+						c = c.lerp(Color(0.62, 0.52, 0.5), 0.55)
+					if m < 0.22:
+						c = c.lerp(Color(0.5, 0.55, 0.42), 0.35)
+					if f > 0.93:
+						c *= 0.8
+					c.a = 1.0
+				"asph":
+					c = Color(0.27, 0.26, 0.29) * (0.78 + 0.35 * v + 0.14 * f)
+					if m > 0.6:
+						c *= 1.12
+					if absf(v - 0.5) < 0.012:
+						c = Color(0.1, 0.1, 0.12)
+					if f > 0.9:
+						c += Color(0.07, 0.07, 0.07)
+					c.a = 1.0
+				"slab":
+					c = Color(0.62, 0.6, 0.6) * (0.82 + 0.3 * v) * (0.94 + 0.1 * f)
+					if x % 128 < 2 or y % 128 < 2:
+						c = Color(0.3, 0.3, 0.32)
+					elif absf(m - 0.5) < 0.012:
+						c = Color(0.28, 0.28, 0.3)
+					if v < 0.25:
+						c = c.lerp(Color(0.45, 0.5, 0.32), 0.4)
+					c.a = 1.0
+				"roof":
+					var rib := 0.78 + 0.22 * sin(float(x) * TAU / 16.0)
+					c = Color(0.46, 0.5, 0.48) * rib * (0.85 + 0.25 * f)
+					if v > 0.6:
+						c = c.lerp(Color(0.55, 0.3, 0.15), clampf((v - 0.6) * 3.0, 0.0, 0.8))
+					c.a = 1.0
+				"plank":
+					var pw := x % 16
+					c = Color(0.62, 0.42, 0.24) * (0.78 + 0.3 * f + 0.2 * v) * (0.9 + 0.1 * _hh(x / 16, 3))
+					if pw < 1:
+						c = Color(0.28, 0.18, 0.1)
+					c.a = 1.0
+				"metal":
+					c = Color(0.55, 0.55, 0.58) * (0.8 + 0.3 * v)
+					if m > 0.62:
+						c = c.lerp(Color(0.55, 0.28, 0.12), 0.65)
+					c *= 0.9 + 0.15 * f
+					c.a = 1.0
+				"door_r", "door_b", "door_g", "door_o":
+					var base := {"door_r": Color(0.66, 0.22, 0.15), "door_b": Color(0.35, 0.47, 0.68), "door_g": Color(0.3, 0.5, 0.42), "door_o": Color(0.58, 0.36, 0.2)}[kind] as Color
+					c = base * (0.8 + 0.3 * v) * (0.92 + 0.14 * f)
+					if x % 8 == 0:
+						c *= 0.72
+					if m > 0.72:
+						c = c.lerp(Color(0.42, 0.24, 0.12), 0.4)
+					if x >= 63 and x <= 64:
+						c = Color(0.12, 0.1, 0.1)
+					if (y >= 20 and y <= 24) or (y >= 100 and y <= 104):
+						c = Color(0.2, 0.2, 0.22) * (0.9 + 0.2 * f)
+					if y < 3 or y > 124 or x < 3 or x > 124:
+						c = Color(0.16, 0.14, 0.13)
+					if y >= 58 and y <= 72 and ((x >= 54 and x <= 58) or (x >= 69 and x <= 73)):
+						c = Color(0.55, 0.52, 0.46)
+					c.a = 1.0
+				"win_l", "win_d":
+					var lit := kind == "win_l"
+					var fr := 7
+					var border := x < fr or x >= n - fr or y < fr or y >= n - fr or (x >= 62 and x <= 65) or (y >= 62 and y <= 65)
+					if border:
+						c = Color(0.93, 0.91, 0.86) * (0.92 + 0.12 * f)
+					else:
+						var g := float(y) / float(n)
+						if lit:
+							c = Color(1.0, 0.8, 0.45).lerp(Color(0.92, 0.55, 0.25), g)
+							if (y > 70 and y < 76) or (y > 100 and y < 106):
+								c *= 0.35
+							if x > 80 and x < 100 and y > 76 and y < 100:
+								c *= 0.4
+						else:
+							c = Color(0.5, 0.62, 0.85).lerp(Color(0.95, 0.62, 0.4), g)
+							c *= 0.7
+						if absi((x - y) - 20) < 6:
+							c = c.lerp(Color.WHITE, 0.22)
+					c.a = 1.0
+				"shop_in":
+					var g2 := float(y) / float(n)
+					c = Color(1.0, 0.72, 0.38).lerp(Color(0.55, 0.3, 0.15), g2) * (0.8 + 0.3 * v)
+					for sy in [30, 62, 94]:
+						if y > sy and y < sy + 4:
+							c = Color(0.2, 0.12, 0.08)
+					if y < 120 and ((x * 7 + y * 3) % 23) < 6 and ((y / 4) % 8) != 7:
+						c *= 0.55
+					c.a = 1.0
+				"apt":
+					c = Color(0.7, 0.66, 0.6) * (0.9 + 0.15 * v)
+					if (x % 32) >= 8 and (x % 32) <= 24 and (y % 32) >= 8 and (y % 32) <= 22:
+						var litw := _hh(x / 32, y / 32) > 0.45
+						c = Color(1.0, 0.78, 0.4) if litw else Color(0.35, 0.45, 0.6)
+					c.a = 1.0
+				"bark":
+					c = Color(0.36, 0.24, 0.14) * (0.7 + 0.5 * _hh(x / 4, 1)) * (0.85 + 0.3 * f)
+					c.a = 1.0
+				"stripe":
+					c = Color(0.82, 0.18, 0.14) if (y % 64) < 32 else Color(0.94, 0.92, 0.88)
+					c *= 0.92 + 0.1 * f
+					c.a = 1.0
+				"chain":
+					var dd := ((x + y) % 16) < 2 or ((x - y + 64) % 16) < 2
+					c = Color(0.55, 0.57, 0.6, 1.0 if dd else 0.0)
+				"leaf":
+					c = Color(0, 0, 0, 0)
+				"graf1", "graf2", "graf3":
+					c = Color(0, 0, 0, 0)
+			img.set_pixel(x, y, c)
+	if kind == "leaf":
+		_draw_leaf(img, rng)
+	if kind.begins_with("graf"):
+		_draw_graf(img, rng, int(kind.substr(4)))
+	return img
+
+func _draw_leaf(img: Image, rng: RandomNumberGenerator) -> void:
+	for i in range(170):
+		var a := rng.randf() * TAU
+		var lobes := 1.0 + 0.28 * sin(a * 5.0)
+		var rr := 54.0 * sqrt(rng.randf()) * lobes
+		var cx := 64.0 + cos(a) * rr
+		var cy := 64.0 + sin(a) * rr
+		var ang := rng.randf() * PI
+		var ca := cos(ang)
+		var sa := sin(ang)
+		var lum := 0.8 + 0.2 * rng.randf()
+		lum *= 0.75 + 0.35 * clampf((64.0 - cy) / 64.0 * 0.5 + 0.5, 0.0, 1.0)
+		var col := Color(lum, lum * 0.97, lum * 0.9, 1.0)
+		for yy in range(int(cy) - 9, int(cy) + 10):
+			for xx in range(int(cx) - 9, int(cx) + 10):
+				if xx < 0 or yy < 0 or xx > 127 or yy > 127:
+					continue
+				var dx := float(xx) - cx
+				var dy := float(yy) - cy
+				var u := dx * ca + dy * sa
+				var w := -dx * sa + dy * ca
+				if (u * u) / 64.0 + (w * w) / 20.0 <= 1.0:
+					var cc := col
+					if absf(w) < 0.7:
+						cc = col * 0.8
+					cc.a = 1.0
+					img.set_pixel(xx, yy, cc)
+
+func _draw_graf(img: Image, rng: RandomNumberGenerator, variant: int) -> void:
+	var pal := [[Color(0.55, 0.35, 0.75), Color(0.35, 0.85, 0.75)], [Color(0.95, 0.55, 0.15), Color(0.25, 0.5, 0.9)], [Color(0.9, 0.3, 0.4), Color(0.98, 0.86, 0.25)]]
+	var cols: Array = pal[(variant - 1) % 3]
+	var w := img.get_width()
+	var h := img.get_height()
+	for s in range(5):
+		var p0 := Vector2(30.0 + float(s) * 42.0, 80.0 + rng.randf() * 90.0)
+		var p1 := p0 + Vector2(rng.randf_range(-30, 60), rng.randf_range(-70, 20))
+		var p2 := p0 + Vector2(rng.randf_range(10, 70), rng.randf_range(-90, 30))
+		var p3 := p0 + Vector2(rng.randf_range(20, 60), rng.randf_range(-40, 60))
+		for pass_i in range(3):
+			var rad := 12.0 - float(pass_i) * 3.5
+			var col: Color = [Color(0.08, 0.06, 0.12), cols[s % 2], (cols[(s + 1) % 2] as Color).lightened(0.2)][pass_i]
+			var off := Vector2(0, 0) if pass_i < 2 else Vector2(-2, -2)
+			for k in range(60):
+				var t := float(k) / 59.0
+				var q := p0 * pow(1 - t, 3) + p1 * 3 * t * pow(1 - t, 2) + p2 * 3 * t * t * (1 - t) + p3 * pow(t, 3)
+				q += off
+				if q.x > 6 and q.x < w - 6 and q.y > 6 and q.y < h - 6:
+					_disc_px(img, q.x, q.y, rad + (3.0 if pass_i == 0 else 0.0), col)
+
+func _pmat(key: String) -> StandardMaterial3D:
+	if pmat_cache.has(key):
+		return pmat_cache[key]
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.roughness = 0.9
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	match key:
+		"plain":
+			pass
+		"lamp":
+			m.emission_enabled = true
+			m.emission = Color(1.0, 0.82, 0.5)
+			m.emission_energy_multiplier = 2.0
+		"puddle":
+			m.albedo_color = Color(0.22, 0.24, 0.3)
+			m.roughness = 0.05
+			m.metallic = 0.4
+			m.emission_enabled = true
+			m.emission = Color(0.9, 0.55, 0.3)
+			m.emission_energy_multiplier = 0.35
+		"win_l", "shop_in":
+			m.albedo_texture = _ptex(key)
+			m.emission_enabled = true
+			m.emission_texture = _ptex(key)
+			m.emission_energy_multiplier = 0.9
+		"chain", "graf1", "graf2", "graf3":
+			m.albedo_texture = _ptex(key)
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+			m.alpha_scissor_threshold = 0.5
+			m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		"leaf0", "leaf1", "leaf2", "leaf3":
+			m.albedo_texture = _ptex("leaf")
+			var tints := [Color(1.0, 0.78, 0.25), Color(1.0, 0.5, 0.2), Color(0.55, 0.78, 0.25), Color(0.95, 0.9, 0.3)]
+			m.albedo_color = tints[int(key.substr(4))]
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+			m.alpha_scissor_threshold = 0.5
+			m.cull_mode = BaseMaterial3D.CULL_DISABLED
+			m.emission_enabled = true
+			m.emission = m.albedo_color
+			m.emission_energy_multiplier = 0.22
+		_:
+			m.albedo_texture = _ptex(key)
+			if key == "metal":
+				m.metallic = 0.25
+				m.roughness = 0.6
+	pmat_cache[key] = m
+	return m
+
+# ============ ДЕРЕВЬЯ (крона из листовых карточек, один меш на крону) ============
+var foliage_cache: Dictionary = {}
+
+func _foliage_mesh(vs: int) -> ArrayMesh:
+	if foliage_cache.has(vs):
+		return foliage_cache[vs]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 100 + vs
+	var vv := PackedVector3Array()
+	var nn := PackedVector3Array()
+	var uu := PackedVector2Array()
+	var cc := PackedColorArray()
+	var ii := PackedInt32Array()
+	for i in range(140):
+		var dir := Vector3(rng.randf_range(-1, 1), rng.randf_range(-0.75, 1), rng.randf_range(-1, 1))
+		if dir.length() < 0.05:
+			continue
+		var cen := dir.normalized() * pow(rng.randf(), 0.45) * 0.95
+		cen.y *= 0.85
+		var bs := Basis(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)).normalized(), rng.randf() * TAU)
+		var sz := rng.randf_range(0.4, 0.62)
+		var shade := lerpf(0.78, 1.0, clampf((cen.y + 1.0) * 0.5, 0.0, 1.0))
+		var col := Color(shade, shade, shade, 1.0)
+		var base := vv.size()
+		var loc := [Vector3(-sz, -sz, 0), Vector3(sz, -sz, 0), Vector3(sz, sz, 0), Vector3(-sz, sz, 0)]
+		var uvs := [Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 0)]
+		for k in range(4):
+			vv.append(cen + bs * (loc[k] as Vector3))
+			nn.append((cen + (loc[k] as Vector3) * 0.2).normalized() if cen.length() > 0.05 else Vector3.UP)
+			uu.append(uvs[k])
+			cc.append(col)
+		ii.append_array(PackedInt32Array([base, base + 2, base + 1, base, base + 3, base + 2]))
+	var arr: Array = []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = vv
+	arr[Mesh.ARRAY_NORMAL] = nn
+	arr[Mesh.ARRAY_TEX_UV] = uu
+	arr[Mesh.ARRAY_COLOR] = cc
+	arr[Mesh.ARRAY_INDEX] = ii
+	var am := ArrayMesh.new()
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	foliage_cache[vs] = am
+	return am
+
+func _ptree(x: float, z: float, h := 6.5, variant := 0, solid := true) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(absf(x * 31.0 + z * 17.0)) + 7
+	var mb := MB.new()
+	var th := h * 0.5
+	mb.cyl("bark", Vector3(x, th * 0.5, z), 0.26 * h / 6.5, th, 8, 1.5, Color.WHITE, 0.17 * h / 6.5, false)
+	for k in range(3):
+		var a := rng.randf() * TAU
+		var p0 := Vector3(x, th * 0.8, z)
+		var p1 := Vector3(x + cos(a) * h * 0.2, h * 0.72, z + sin(a) * h * 0.2)
+		mb.beam("bark", p0, p1, 0.12 * h / 6.5, Color.WHITE, 1.5)
+	mb.commit(self, Callable(self, "_pmat"), 110.0)
+	var cr := MeshInstance3D.new()
+	cr.mesh = _foliage_mesh(int(rng.randi() % 3))
+	cr.material_override = _pmat("leaf%d" % variant)
+	var rs := h * (0.5 + rng.randf() * 0.08)
+	cr.scale = Vector3(rs, rs * 0.85, rs)
+	cr.position = Vector3(x, h * 0.74, z)
+	cr.rotation.y = rng.randf() * TAU
+	cr.visibility_range_end = 120.0
+	add_child(cr)
+	tree_tops.append(Vector3(x, h * 1.04, z))
+	if solid:
+		_col_boxr(Vector3(x, th * 0.5, z), 0.0, Vector3.ZERO, Vector3(0.5, th, 0.5), 0.0, 1.0)
+
+func _p_bush(x: float, z: float, r := 0.9, variant := 2) -> void:
+	var cr := MeshInstance3D.new()
+	cr.mesh = _foliage_mesh(1)
+	cr.material_override = _pmat("leaf%d" % variant)
+	cr.scale = Vector3(r, r * 0.7, r)
+	cr.position = Vector3(x, r * 0.55, z)
+	cr.rotation.y = x * 3.1
+	cr.visibility_range_end = 70.0
+	add_child(cr)
+
+
+# ============ МЕЛОЧЬ ДЛЯ СЦЕН ============
+func _p_barrel(mb: MB, p: Vector3, col: Color) -> void:
+	mb.cyl("metal", p + Vector3(0, 0.45, 0), 0.3, 0.9, 12, 1.0, col)
+	for yy in [0.12, 0.45, 0.78]:
+		mb.cyl("plain", p + Vector3(0, yy, 0), 0.31, 0.04, 12, 1.0, col * 0.65, -1.0, false)
+	_col_boxr(p, 0.0, Vector3(0, 0.45, 0), Vector3(0.6, 0.9, 0.6), 0.0, 1.0)
+
+func _p_tires(mb: MB, p: Vector3, cnt: int) -> void:
+	for k in range(cnt):
+		mb.cyl("plain", p + Vector3(0.05 * float(k % 2), 0.12 + 0.24 * float(k), 0), 0.38, 0.22, 14, 1.0, Color(0.1, 0.1, 0.11))
+		mb.cyl("plain", p + Vector3(0.05 * float(k % 2), 0.12 + 0.24 * float(k), 0), 0.2, 0.23, 10, 1.0, Color(0.22, 0.22, 0.24))
+	_col_boxr(p, 0.0, Vector3(0, 0.12 * float(cnt), 0), Vector3(0.8, 0.24 * float(cnt), 0.8), 0.0, 1.0)
+
+func _p_pallet(mb: MB, c: Vector3, ry: float, rx := 0.0) -> void:
+	var old := mb.xf
+	mb.xf = Transform3D(Basis.from_euler(Vector3(rx, ry, 0)), c)
+	for i in range(5):
+		mb.box("plank", Vector3(0, 0.14, -0.4 + 0.2 * float(i)), Vector3(1.2, 0.025, 0.14), Vector3.ZERO, 1.0)
+	for sx in [-0.5, 0.0, 0.5]:
+		mb.box("plank", Vector3(sx, 0.07, 0), Vector3(0.14, 0.09, 0.95), Vector3.ZERO, 1.0)
+		mb.box("plank", Vector3(sx, 0.0, 0), Vector3(0.12, 0.025, 0.95), Vector3.ZERO, 1.0)
+	mb.xf = old
+
+func _p_puddle(mb: MB, p: Vector3, rx: float, rz: float) -> void:
+	mb.disc("puddle", Vector3(p.x, 0.1, p.z), rx, rz, Color.WHITE, 16)
+
+func _p_pole(mb: MB, p: Vector3) -> void:
+	mb.box("plank", p + Vector3(0, 4.6, 0), Vector3(0.32, 9.2, 0.32), Vector3.ZERO, 1.0, Color(0.7, 0.62, 0.55))
+	mb.box("plank", p + Vector3(0, 8.3, 0), Vector3(0.14, 0.14, 2.6), Vector3.ZERO, 1.0, Color(0.6, 0.52, 0.45))
+	mb.box("plank", p + Vector3(0, 7.6, 0), Vector3(0.14, 0.14, 2.0), Vector3.ZERO, 1.0, Color(0.6, 0.52, 0.45))
+	_col_boxr(p, 0.0, Vector3(0, 1.5, 0), Vector3(0.4, 3.0, 0.4), 0.0, 1.0)
+
+func _p_wire(mb: MB, a: Vector3, b: Vector3) -> void:
+	for k in range(6):
+		var t0 := float(k) / 6.0
+		var t1 := float(k + 1) / 6.0
+		var p0 := a.lerp(b, t0)
+		var p1 := a.lerp(b, t1)
+		p0.y -= sin(t0 * PI) * 0.7
+		p1.y -= sin(t1 * PI) * 0.7
+		mb.beam("plain", p0, p1, 0.03, Color(0.08, 0.08, 0.1))
+
+# ============ ГАРАЖИ ============
+func _g_row(mb: MB, x0: float, x1: float, z: float, f: float, nbase: int) -> void:
+	var ln := x1 - x0
+	var cx := (x0 + x1) * 0.5
+	var depth := 6.0
+	var hg := 3.1
+	var zf := z + f * depth * 0.5
+	var fry := 0.0 if f > 0.0 else PI
+	mb.box("gbrick", Vector3(cx, hg * 0.5, z), Vector3(ln, hg, depth), Vector3.ZERO, 3.0, Color(1.0, 0.9, 0.78))
+	_col_boxr(Vector3(cx, hg * 0.5, z), 0.0, Vector3.ZERO, Vector3(ln, hg, depth), 0.0, 1.0)
+	# крыша со скатом и свесом
+	mb.box("roof", Vector3(cx, hg + 0.3, z - f * 0.1), Vector3(ln + 0.8, 0.12, depth + 1.4), Vector3(f * 0.09, 0, 0), 2.0)
+	mb.box("plain", Vector3(cx, hg + 0.55, z - f * (depth * 0.5 + 0.5)), Vector3(ln + 0.8, 0.5, 0.1), Vector3.ZERO, 1.0, Color(0.4, 0.38, 0.36))
+	# водосточный жёлоб и трубы
+	mb.box("metal", Vector3(cx, hg + 0.05, zf + f * 0.55), Vector3(ln + 0.8, 0.14, 0.16), Vector3.ZERO, 1.0, Color(0.7, 0.7, 0.72))
+	var nd := int(ln / 3.0)
+	for i in range(0, nd + 1, 3):
+		mb.box("metal", Vector3(x0 + float(i) * 3.0, hg * 0.5, zf + f * 0.5), Vector3(0.11, hg, 0.11), Vector3.ZERO, 1.0, Color(0.6, 0.6, 0.62))
+	# пилястры и двери
+	var keys := ["door_r", "door_b", "door_g", "door_o"]
+	for i in range(nd + 1):
+		mb.box("gbrick", Vector3(x0 + float(i) * 3.0, hg * 0.5, zf + f * 0.06), Vector3(0.34, hg, 0.14), Vector3.ZERO, 3.0, Color(0.95, 0.88, 0.78))
+	for i in range(nd):
+		var dx := x0 + 1.5 + float(i) * 3.0
+		var key: String = keys[(i * 3 + int(absf(z))) % 4]
+		mb.box("plain", Vector3(dx, 2.68, zf + f * 0.05), Vector3(2.85, 0.16, 0.1), Vector3.ZERO, 1.0, Color(0.16, 0.15, 0.15))
+		mb.panel(key, Vector3(dx, 1.3, zf + f * 0.05), 2.7, 2.6, fry)
+		mb.box("plain", Vector3(dx, 0.04, zf + f * 0.14), Vector3(2.9, 0.1, 0.3), Vector3.ZERO, 1.0, Color(0.55, 0.53, 0.5))
+		var lb := _label(str(nbase + i), Vector3(dx, 2.95, zf + f * 0.1), 36, Color(1, 1, 1), 0.008, 28.0)
+		lb.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+		lb.rotation.y = fry
+		if i % 2 == 0:
+			mb.box("metal", Vector3(dx + 1.5, 3.0, zf + f * 0.35), Vector3(0.14, 0.14, 0.5), Vector3.ZERO, 1.0, Color(0.3, 0.3, 0.32))
+			mb.box("lamp", Vector3(dx + 1.5, 2.88, zf + f * 0.55), Vector3(0.3, 0.12, 0.3), Vector3.ZERO, 1.0)
+	# граффити на торце и на задней стене
+	mb.panel("graf%d" % (1 + int(absf(z) + nbase) % 3), Vector3(x0 - 0.02, 1.6, z), 5.6, 2.8, -PI / 2.0)
+	mb.panel("graf%d" % (1 + int(absf(z) + nbase + 1) % 3), Vector3(x1 + 0.02, 1.6, z), 5.6, 2.8, PI / 2.0)
+	mb.panel("graf%d" % (1 + int(absf(z) + nbase + 2) % 3), Vector3(cx, 1.5, z - f * (depth * 0.5 + 0.02)), 9.0, 2.8, PI if f > 0.0 else 0.0)
+
+func _g_workshop(mb: MB, gx: float, gz: float) -> void:
+	var x0 := gx + 17.5
+	var dp := 10.0
+	var hh := 6.6
+	var cx := x0 + dp * 0.5
+	var op := 2.4
+	# лево/право от проёма, перемычка, задняя часть
+	for sg in [-1.0, 1.0]:
+		var zc: float = gz + sg * (op + (8.0 - op) * 0.5)
+		mb.box("gbrick", Vector3(cx, hh * 0.5, zc), Vector3(dp, hh, 8.0 - op), Vector3.ZERO, 3.0, Color(1.0, 0.9, 0.78))
+		_col_boxr(Vector3(cx, hh * 0.5, zc), 0.0, Vector3.ZERO, Vector3(dp, hh, 8.0 - op), 0.0, 1.0)
+		mb.box("plain", Vector3(x0 - 0.04, 0.6, zc), Vector3(0.08, 1.2, 8.0 - op), Vector3.ZERO, 1.0, Color(0.3, 0.45, 0.65))
+	mb.box("gbrick", Vector3(cx, 3.4 + (hh - 3.4) * 0.5, gz), Vector3(dp, hh - 3.4, op * 2.0), Vector3.ZERO, 3.0)
+	mb.box("gbrick", Vector3(x0 + 3.5 + (dp - 3.5) * 0.5, hh * 0.5, gz), Vector3(dp - 3.5, hh, op * 2.0), Vector3.ZERO, 3.0)
+	_col_boxr(Vector3(x0 + 3.5 + (dp - 3.5) * 0.5, hh * 0.5, gz), 0.0, Vector3.ZERO, Vector3(dp - 3.5, hh, op * 2.0), 0.0, 1.0)
+	# интерьер проёма
+	mb.panel("shop_in", Vector3(x0 + 3.49, 1.7, gz), op * 2.0, 3.4, -PI / 2.0)
+	mb.box("slab", Vector3(x0 + 1.75, 0.04, gz), Vector3(3.5, 0.08, op * 2.0), Vector3.ZERO, 2.0, Color(1.0, 0.85, 0.65))
+	mb.box("lamp", Vector3(x0 + 1.8, 3.3, gz), Vector3(0.5, 0.08, 1.4), Vector3.ZERO, 1.0)
+	# верхние окна и рамы
+	for sg in [-1.0, 1.0]:
+		mb.panel("win_l", Vector3(x0 - 0.03, 5.0, gz + sg * 4.8), 3.4, 1.9, -PI / 2.0)
+		mb.box("plain", Vector3(x0 - 0.05, 3.95, gz + sg * 4.8), Vector3(0.14, 0.12, 3.7), Vector3.ZERO, 1.0, Color(0.85, 0.82, 0.76))
+	for k in range(3):
+		var zz := gz - 5.0 + float(k) * 5.0
+		mb.panel("win_l" if k != 1 else "win_d", Vector3(cx - 1.0, 5.0, gz - 8.02), 3.0, 1.9, PI)
+		mb.panel("win_l" if k != 1 else "win_d", Vector3(cx - 1.0, 5.0, gz + 8.02), 3.0, 1.9, 0.0)
+		break
+	# козырёк над проёмом
+	mb.box("roof", Vector3(x0 - 1.1, 3.95, gz), Vector3(2.6, 0.08, 6.4), Vector3(0, 0, 0.2), 2.0)
+	for sg in [-1.0, 1.0]:
+		mb.beam("metal", Vector3(x0, 3.55, gz + sg * 3.0), Vector3(x0 - 1.9, 4.2, gz + sg * 3.0), 0.07, Color(0.3, 0.3, 0.32))
+	# вывеска и крыша
+	mb.box("plain", Vector3(x0 - 0.1, 4.55, gz), Vector3(0.14, 0.7, 6.0), Vector3.ZERO, 1.0, Color(0.18, 0.2, 0.28))
+	mb.box("roof", Vector3(cx, hh + 0.1, gz), Vector3(dp + 0.6, 0.2, 16.6), Vector3.ZERO, 3.0)
+	mb.box("plain", Vector3(x0 + 4.5, hh + 0.5, gz + 5.0), Vector3(1.2, 0.8, 1.2), Vector3.ZERO, 1.0, Color(0.5, 0.45, 0.4))
+	# стальная лестница на южной стороне
+	for i in range(12):
+		mb.box("metal", Vector3(x0 + 3.0 + float(i) * 0.5, 0.3 + float(i) * 0.28, gz + 8.7), Vector3(0.5, 0.06, 1.0), Vector3.ZERO, 1.0)
+		mb.box("metal", Vector3(x0 + 3.0 + float(i) * 0.5, 0.4 + float(i) * 0.28, gz + 9.2), Vector3(0.05, 0.9, 0.05), Vector3.ZERO, 1.0)
+	mb.box("metal", Vector3(x0 + 6.0, 3.5, gz + 8.7), Vector3(1.4, 0.08, 1.0), Vector3.ZERO, 1.0)
+	mb.beam("metal", Vector3(x0 + 3.0, 1.2, gz + 9.2), Vector3(x0 + 8.5, 4.3, gz + 9.2), 0.06, Color(0.25, 0.25, 0.28))
+	mb.panel("door_g", Vector3(x0 + 6.0, 4.6, gz + 8.02), 1.1, 2.2, 0.0)
+	# вывеска-текст и фонарь
+	var lbl := _label("МАСТЕРСКАЯ КЕШИ", Vector3(x0 - 0.25, 4.55, gz), 56, Color(1, 0.85, 0.3), 0.008, 40.0)
+	lbl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	lbl.rotation.y = -PI / 2.0
+	mb.box("lamp", Vector3(x0 - 0.3, 3.4, gz - 3.3), Vector3(0.2, 0.2, 0.2), Vector3.ZERO, 1.0)
+
+func _build_garages_code() -> void:
+	var gx := 95.0
+	var gz := -88.0
+	var mb := MB.new()
+	# дороги и площадка
+	mb.box("asph", Vector3(50, 0.04, -50), Vector3(6, 0.08, 76), Vector3.ZERO, 4.0)
+	mb.box("asph", Vector3(80, 0.04, gz), Vector3(60, 0.08, 6), Vector3.ZERO, 4.0)
+	mb.box("slab", Vector3(gx + 4, 0.045, gz), Vector3(46, 0.09, 34), Vector3.ZERO, 4.0, Color(0.74, 0.68, 0.62))
+	for k in range(7):
+		mb.box("plain", Vector3(50, 0.085, -14.0 - float(k) * 10.0), Vector3(0.2, 0.02, 4.0), Vector3.ZERO, 1.0, Color(0.95, 0.95, 0.9))
+	# лужи
+	_p_puddle(mb, Vector3(gx + 4, 0, gz + 1), 4.2, 1.1)
+	_p_puddle(mb, Vector3(gx + 12, 0, gz - 3), 2.0, 0.8)
+	_p_puddle(mb, Vector3(gx - 6, 0, gz + 3), 1.6, 0.7)
+	# две шеренги гаражей
+	_g_row(mb, gx - 7.5, gx + 16.5, gz - 9.0, 1.0, 11)
+	_g_row(mb, gx - 7.5, gx + 16.5, gz + 9.0, -1.0, 31)
+	_g_workshop(mb, gx, gz)
+	# задний забор
+	for sg in [-1.0, 1.0]:
+		mb.box("gbrick", Vector3(gx + 4, 1.2, gz + sg * 16.6), Vector3(46, 2.4, 0.3), Vector3.ZERO, 3.0, Color(0.9, 0.88, 0.85))
+		_col_boxr(Vector3(gx + 4, 1.2, gz + sg * 16.6), 0.0, Vector3.ZERO, Vector3(46, 2.4, 0.3), 0.0, 1.0)
+	# арка въезда
+	mb.box("metal", Vector3(66, 3.2, gz - 4.0), Vector3(0.5, 6.4, 0.5), Vector3.ZERO, 1.0, Color(0.3, 0.3, 0.35))
+	mb.box("metal", Vector3(66, 3.2, gz + 4.0), Vector3(0.5, 6.4, 0.5), Vector3.ZERO, 1.0, Color(0.3, 0.3, 0.35))
+	mb.box("plain", Vector3(66, 6.6, gz), Vector3(0.4, 1.4, 9.0), Vector3.ZERO, 1.0, Color(0.2, 0.2, 0.25))
+	var gl := _label("ГАРАЖИ", Vector3(65.7, 6.6, gz), 110, Color(1, 0.85, 0.3), 0.012)
+	gl.rotation.y = -PI / 2.0
+	var gl2 := _label("ГАРАЖИ", Vector3(66.3, 6.6, gz), 110, Color(1, 0.85, 0.3), 0.012)
+	gl2.rotation.y = PI / 2.0
+	gl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	gl2.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	# сетчатые ворота и будка
+	for sg in [-1.0, 1.0]:
+		mb.panel("chain", Vector3(70, 1.1, gz + sg * 6.0), 4.0, 2.2, PI / 2.0)
+		mb.box("metal", Vector3(70, 1.2, gz + sg * 4.0), Vector3(0.14, 2.4, 0.14), Vector3.ZERO, 1.0, Color(0.35, 0.35, 0.4))
+		mb.box("metal", Vector3(70, 1.2, gz + sg * 8.0), Vector3(0.14, 2.4, 0.14), Vector3.ZERO, 1.0, Color(0.35, 0.35, 0.4))
+		_col_boxr(Vector3(70, 1.1, gz + sg * 6.0), 0.0, Vector3.ZERO, Vector3(0.2, 2.2, 4.0), 0.0, 1.0)
+	mb.box("gbrick", Vector3(70, 1.3, gz + 11.0), Vector3(2.4, 2.6, 2.4), Vector3.ZERO, 2.0)
+	mb.box("roof", Vector3(70, 2.75, gz + 11.0), Vector3(3.0, 0.1, 3.0), Vector3.ZERO, 2.0)
+	mb.panel("win_l", Vector3(69.28, 1.6, gz + 11.0), 1.4, 1.0, -PI / 2.0)
+	_col_boxr(Vector3(70, 1.3, gz + 11.0), 0.0, Vector3.ZERO, Vector3(2.4, 2.6, 2.4), 0.0, 1.0)
+	# бочки, шины, поддоны
+	_p_barrel(mb, Vector3(gx - 9.5, 0, gz - 4.6), Color(0.75, 0.38, 0.2))
+	_p_barrel(mb, Vector3(gx - 8.7, 0, gz - 4.4), Color(0.3, 0.42, 0.55))
+	_p_tires(mb, Vector3(gx - 7.8, 0, gz - 4.5), 3)
+	_p_pallet(mb, Vector3(gx - 5.8, 0.55, gz - 5.7), 0.0, -0.32)
+	_p_pallet(mb, Vector3(gx - 5.0, 0.55, gz - 5.7), 0.0, -0.32)
+	_p_pallet(mb, Vector3(gx + 14.5, 0.14, gz + 5.0), 0.3)
+	_p_pallet(mb, Vector3(gx + 14.5, 0.28, gz + 5.0), 0.3)
+	_p_barrel(mb, Vector3(gx + 15.6, 0, gz + 5.4), Color(0.28, 0.4, 0.5))
+	_p_barrel(mb, Vector3(gx + 12.8, 0, gz - 4.2), Color(0.72, 0.36, 0.18))
+	# столб с проводами
+	_p_pole(mb, Vector3(gx - 18, 0, gz + 19))
+	_p_pole(mb, Vector3(gx + 26, 0, gz + 19))
+	_p_wire(mb, Vector3(gx - 18, 8.3, gz + 19.8), Vector3(gx + 26, 8.3, gz + 19.8))
+	_p_wire(mb, Vector3(gx - 18, 8.3, gz + 18.2), Vector3(gx + 26, 8.3, gz + 18.2))
+	_p_wire(mb, Vector3(gx - 18, 7.6, gz + 19.5), Vector3(gx + 26, 7.6, gz + 19.5))
+	# труба-дымоход
+	mb.cyl("stripe", Vector3(gx + 24, 11.0, gz - 22), 1.1, 22.0, 14, 4.0, Color.WHITE, 0.8)
+	# дальние дома
+	for k in range(3):
+		var bx := gx - 8.0 + float(k) * 22.0
+		mb.box("apt", Vector3(bx, 10.0, gz - 52.0 - float(k % 2) * 6.0), Vector3(16, 20, 12), Vector3.ZERO, 4.0, Color(0.8, 0.72, 0.66))
+	mb.commit(self, Callable(self, "_pmat"), 220.0)
+	# фонари
+	for lp in [Vector2(76, gz - 4.0), Vector2(gx, gz + 1.0), Vector2(gx + 16.0, gz - 4.0)]:
+		_lamp_post(lp.x, lp.y)
+	for bp in [Vector2(gx - 8.2, gz - 6.4), Vector2(gx + 17.2, gz - 6.4), Vector2(gx - 8.2, gz + 6.4), Vector2(gx + 17.0, gz + 6.4), Vector2(gx + 5, gz - 6.3), Vector2(gx + 9, gz + 6.4), Vector2(gx - 18, gz - 13)]:
+		_p_bush(bp.x, bp.y, 0.9 + fposmod(bp.x * 0.7, 0.5), 2 if int(bp.x) % 2 == 0 else 0)
+	# деревья
+	var tp := [Vector3(gx - 16, 0, gz - 19), Vector3(gx + 3, 0, gz - 21), Vector3(gx + 30, 0, gz - 17), Vector3(gx + 30, 0, gz + 15), Vector3(gx + 6, 0, gz + 21), Vector3(gx - 14, 0, gz + 17), Vector3(60, 0, gz - 12), Vector3(60, 0, gz + 12), Vector3(gx - 20, 0, gz - 6)]
+	for i in range(tp.size()):
+		var v: Vector3 = tp[i]
+		_ptree(v.x, v.z, 6.0 + float(i % 3) * 0.8, i % 4)
+	for cpx in [Vector3(gx - 6, 0.8, gz), Vector3(gx + 4, 0.8, gz + 3), Vector3(gx + 12, 0.8, gz - 2), Vector3(gx, 0.8, gz - 4), Vector3(75, 0.8, gz)]:
+		_add_coin(cpx)
+
 func _build_garages() -> void:
+	var t0 := Time.get_ticks_msec()
+	_build_garages_code()
+	print("garages built ms=", Time.get_ticks_msec() - t0)
+
+func _build_garages_old() -> void:
 	if not _has_pack("garages"):
 		return
 	var gx := 95.0
@@ -3868,7 +4633,7 @@ func _build_garages() -> void:
 	_skin(_box(Vector3(80, 0.025, gz), Vector3(60, 0.05, 6), Color.WHITE, false), "asphalt", 6.0)
 	_skin(_box(Vector3(gx + 4, 0.03, gz), Vector3(46, 0.06, 34), Color.WHITE, false), "concrete", 6.0)
 	for k in range(7):
-		_box(Vector3(50, 0.06, -14.0 - float(k) * 10.0), Vector3(0.2, 0.02, 4.0), Color(0.95, 0.95, 0.9), false)
+		_box(Vector3(50, 0.085, -14.0 - float(k) * 10.0), Vector3(0.2, 0.02, 4.0), Color(0.95, 0.95, 0.9), false)
 	# вывеска-арка
 	_box(Vector3(66, 3.2, gz - 4.0), Vector3(0.5, 6.4, 0.5), Color(0.3, 0.3, 0.35), false)
 	_box(Vector3(66, 3.2, gz + 4.0), Vector3(0.5, 6.4, 0.5), Color(0.3, 0.3, 0.35), false)
