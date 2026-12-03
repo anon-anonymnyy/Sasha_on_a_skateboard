@@ -9,7 +9,7 @@ const JUMP_V := 8.0
 const STICK_R := 90.0
 const MODEL_SCALE := 1.05
 const SKATE_LIFT := 0.12
-const LOOPING := ["idle", "walk", "run", "fall", "skate_ride", "skate_push", "skate_stand"]
+const LOOPING := ["idle", "walk", "run", "jog", "fall", "skate_ride", "skate_push", "skate_stand"]
 const SAVE_PATH := "user://save.json"
 const TRICKS := [
 	{"id": "kickflip", "name": "Кикфлип", "pts": 300},
@@ -222,6 +222,9 @@ func _build_env() -> void:
 	sun.rotation_degrees = Vector3(-50, -35, 0)
 	sun.light_energy = 1.1
 	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	RenderingServer.directional_shadow_atlas_set_size(2048, true)
+	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW)
 	sun.directional_shadow_max_distance = 30.0
 	sun.shadow_bias = 0.06
 	sun.shadow_normal_bias = 1.5
@@ -628,24 +631,34 @@ func _spawn_model(id: String) -> void:
 		_m_labels()
 	_save()
 
-# Новый цикл бега: умеренный шаг, ноги параллельно, руки согнуты (заменяет клип "run" из GLB)
-func _fix_run(root: Node) -> void:
-	var ap := root.find_child("AnimationPlayer", true, false) as AnimationPlayer
-	var sk := root.find_child("Skeleton3D", true, false) as Skeleton3D
-	if ap == null or sk == null or not ap.has_animation("run"):
-		return
-	var a: Animation = ap.get_animation("run")
-	var N := 16
+# Циклы бега в духе GTA V (спринт) и The Last of Us (трусца), строятся кодом по скелету героя
+const GAIT_RUN := {"T": 0.6, "hf": 48.0, "hb": 30.0, "kmin": 16.0, "kmax": 112.0, "kp": 1.35, "lean": 15.0, "af": 62.0, "ab": 34.0, "el": 96.0, "elv": 16.0, "pyaw": 9.0, "cyaw": 11.0, "bob": 0.05, "sway": 0.012, "arm_in": 7.0, "head": 4.0}
+const GAIT_JOG := {"T": 0.74, "hf": 36.0, "hb": 24.0, "kmin": 14.0, "kmax": 84.0, "kp": 1.3, "lean": 8.0, "af": 40.0, "ab": 24.0, "el": 82.0, "elv": 10.0, "pyaw": 6.0, "cyaw": 7.0, "bob": 0.04, "sway": 0.016, "arm_in": 6.0, "head": 3.0}
+
+func _gait_fill(a: Animation, sk: Skeleton3D, g: Dictionary) -> void:
+	var N := 20
+	a.length = float(g["T"])
+	a.loop_mode = Animation.LOOP_LINEAR
 	for ti in range(a.get_track_count()):
-		if a.track_get_type(ti) != Animation.TYPE_ROTATION_3D:
-			continue
+		var ty := a.track_get_type(ti)
 		var bn := String(a.track_get_path(ti).get_concatenated_subnames())
 		var bi := sk.find_bone(bn)
 		if bi < 0:
 			continue
+		if ty == Animation.TYPE_POSITION_3D and bn == "Hips":
+			var rp := sk.get_bone_rest(bi).origin
+			while a.track_get_key_count(ti) > 0:
+				a.track_remove_key(ti, 0)
+			for k in range(N + 1):
+				var w := TAU * float(k) / float(N)
+				var off := Vector3(float(g["sway"]) * sin(w), -float(g["bob"]) * cos(2.0 * w) * 0.5 - float(g["bob"]) * 0.5, 0.0)
+				a.position_track_insert_key(ti, a.length * float(k) / float(N), rp + off)
+			continue
+		if ty != Animation.TYPE_ROTATION_3D:
+			continue
 		var side := 1.0 if bn.ends_with("_L") else -1.0
 		var base := bn.trim_suffix("_L").trim_suffix("_R")
-		if not (base in ["UpperLeg", "LowerLeg", "Foot", "Toes", "UpperArm", "LowerArm", "Hips", "Spine", "Chest", "Head"]):
+		if not (base in ["UpperLeg", "LowerLeg", "Foot", "Toes", "UpperArm", "LowerArm", "Hand", "Shoulder", "Hips", "Spine", "Chest", "Neck", "Head"]):
 			continue
 		while a.track_get_key_count(ti) > 0:
 			a.track_remove_key(ti, 0)
@@ -656,21 +669,45 @@ func _fix_run(root: Node) -> void:
 			var c := cos(w)
 			var S := s * side
 			var C := c * side
+			var hf: float = g["hf"]
+			var hb: float = g["hb"]
+			var thigh := (hf - hb) * 0.5 + (hf + hb) * 0.5 * S
+			var hip := -thigh
+			var knee: float = float(g["kmin"]) + (float(g["kmax"]) - float(g["kmin"])) * pow(maxf(0.0, C), float(g["kp"]))
+			var af: float = g["af"]
+			var ab: float = g["ab"]
+			var arm_f := (af - ab) * 0.5 - (af + ab) * 0.5 * S
 			var e := Vector3.ZERO
-			var hip := -34.0 * S - 4.0
-			var knee := 14.0 + 80.0 * pow(maxf(0.0, C), 1.2)
 			match base:
-				"UpperLeg": e = Vector3(hip, 0, 0)
-				"LowerLeg": e = Vector3(knee, 0, 0)
-				"Foot": e = Vector3(-(hip + knee) * 0.7, 0, 0)
-				"UpperArm": e = Vector3(42.0 * S, 0, 8.0 * side)
-				"LowerArm": e = Vector3(-(88.0 + 10.0 * S), 0, 0)
-				"Hips": e = Vector3(0, -5.0 * s, 0)
-				"Spine": e = Vector3(8.0, 4.0 * s, 0)
-				"Chest": e = Vector3(0, 3.0 * s, 0)
-				"Head": e = Vector3(-6.4, -4.0 * s, 0)
+				"UpperLeg": e = Vector3(hip, 0.0, 0.0)
+				"LowerLeg": e = Vector3(knee, 0.0, 0.0)
+				"Foot": e = Vector3(-(hip + knee) * 0.65 + 6.0, 0.0, 0.0)
+				"Toes": e = Vector3(-8.0 * maxf(0.0, -S), 0.0, 0.0)
+				"UpperArm": e = Vector3(-arm_f, 0.0, float(g["arm_in"]) * side)
+				"LowerArm": e = Vector3(-(float(g["el"]) + float(g["elv"]) * maxf(0.0, arm_f) / maxf(1.0, af) - float(g["elv"]) * 0.4), 0.0, 0.0)
+				"Hand": e = Vector3(-10.0, 0.0, 0.0)
+				"Shoulder": e = Vector3(0.0, 0.0, 0.0)
+				"Hips": e = Vector3(0.0, -float(g["pyaw"]) * s, 3.0 * s)
+				"Spine": e = Vector3(float(g["lean"]) * 0.6, float(g["cyaw"]) * 0.5 * s, -2.0 * s)
+				"Chest": e = Vector3(float(g["lean"]) * 0.4, float(g["cyaw"]) * 0.5 * s, 0.0)
+				"Neck": e = Vector3(-float(g["lean"]) * 0.3, 0.0, 0.0)
+				"Head": e = Vector3(-float(g["lean"]) * 0.5, -float(g["head"]) * s, 0.0)
 			var q := Quaternion.from_euler(Vector3(deg_to_rad(e.x), deg_to_rad(e.y), deg_to_rad(e.z)))
 			a.rotation_track_insert_key(ti, a.length * float(k) / float(N), rest * q)
+
+func _fix_run(root: Node) -> void:
+	var ap := root.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	var sk := root.find_child("Skeleton3D", true, false) as Skeleton3D
+	if ap == null or sk == null or not ap.has_animation("run"):
+		return
+	var lib := ap.get_animation_library("")
+	if lib == null:
+		return
+	var run: Animation = ap.get_animation("run")
+	if not ap.has_animation("jog"):
+		lib.add_animation("jog", run.duplicate() as Animation)
+	_gait_fill(ap.get_animation("jog"), sk, GAIT_JOG)
+	_gait_fill(run, sk, GAIT_RUN)
 
 func _attach_cap(id: String) -> void:
 	var skel := model.find_child("Skeleton3D", true, false) as Skeleton3D
@@ -4011,6 +4048,38 @@ class MB:
 			var i1 := (i + 1) % seg
 			s["i"].append_array(PackedInt32Array([b, b + 1 + i, b + 1 + i1]))
 
+	# неровная лужа: радиус плавает по углу
+	func blob(key: String, c: Vector3, rx: float, rz: float, rot: float, sd: int, col := Color.WHITE, seg := 28) -> void:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = sd
+		var ph := [rng.randf() * TAU, rng.randf() * TAU, rng.randf() * TAU, rng.randf() * TAU]
+		var a2 := rng.randf_range(0.12, 0.3)
+		var a3 := rng.randf_range(0.08, 0.22)
+		var a5 := rng.randf_range(0.04, 0.12)
+		var s := _s(key)
+		var b: int = s["v"].size()
+		var nn := (xf.basis * Vector3.UP).normalized()
+		var wc := xf * c
+		s["v"].append(wc)
+		s["n"].append(nn)
+		s["u"].append(Vector2(wc.x, wc.z) / 3.0)
+		s["c"].append(col)
+		var cr := cos(rot)
+		var sr := sin(rot)
+		for i in range(seg):
+			var a := TAU * float(i) / float(seg)
+			var k := 1.0 + a2 * sin(2.0 * a + ph[0]) + a3 * sin(3.0 * a + ph[1]) + a5 * sin(5.0 * a + ph[2])
+			var lx := cos(a) * rx * k
+			var lz := sin(a) * rz * k
+			var wp := xf * (c + Vector3(lx * cr - lz * sr, 0, lx * sr + lz * cr))
+			s["v"].append(wp)
+			s["n"].append(nn)
+			s["u"].append(Vector2(wp.x, wp.z) / 3.0)
+			s["c"].append(col)
+		for i in range(seg):
+			var i1 := (i + 1) % seg
+			s["i"].append_array(PackedInt32Array([b, b + 1 + i, b + 1 + i1]))
+
 	func commit(parent: Node3D, mf: Callable, vis := 150.0) -> void:
 		for key in d.keys():
 			var s: Dictionary = d[key]
@@ -4029,6 +4098,8 @@ class MB:
 			mi.mesh = am
 			mi.material_override = mf.call(key)
 			mi.visibility_range_end = vis
+			if key in ["graf1", "graf2", "graf3", "chain", "puddle", "lamp", "win_l", "win_d", "shop_in", "apt", "stripe"]:
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			parent.add_child(mi)
 		d.clear()
 
@@ -4287,7 +4358,7 @@ func _pmat(key: String) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.vertex_color_use_as_albedo = true
 	m.roughness = 0.9
-	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	match key:
 		"plain":
 			pass
@@ -4296,12 +4367,12 @@ func _pmat(key: String) -> StandardMaterial3D:
 			m.emission = Color(1.0, 0.82, 0.5)
 			m.emission_energy_multiplier = 2.0
 		"puddle":
-			m.albedo_color = Color(0.22, 0.24, 0.3)
+			m.albedo_color = Color(0.3, 0.32, 0.36)
 			m.roughness = 0.05
 			m.metallic = 0.4
 			m.emission_enabled = true
-			m.emission = Color(0.9, 0.55, 0.3)
-			m.emission_energy_multiplier = 0.35
+			m.emission = Color(0.7, 0.62, 0.55)
+			m.emission_energy_multiplier = 0.22
 		"win_l", "shop_in":
 			m.albedo_texture = _ptex(key)
 			m.emission_enabled = true
@@ -4333,9 +4404,10 @@ func _pmat(key: String) -> StandardMaterial3D:
 # ============ ДЕРЕВЬЯ (крона из листовых карточек, один меш на крону) ============
 var foliage_cache: Dictionary = {}
 
-func _foliage_mesh(vs: int) -> ArrayMesh:
-	if foliage_cache.has(vs):
-		return foliage_cache[vs]
+func _foliage_mesh(vs: int, cards := 56) -> ArrayMesh:
+	var ckey := vs * 1000 + cards
+	if foliage_cache.has(ckey):
+		return foliage_cache[ckey]
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 100 + vs
 	var vv := PackedVector3Array()
@@ -4343,14 +4415,14 @@ func _foliage_mesh(vs: int) -> ArrayMesh:
 	var uu := PackedVector2Array()
 	var cc := PackedColorArray()
 	var ii := PackedInt32Array()
-	for i in range(140):
+	for i in range(cards):
 		var dir := Vector3(rng.randf_range(-1, 1), rng.randf_range(-0.75, 1), rng.randf_range(-1, 1))
 		if dir.length() < 0.05:
 			continue
 		var cen := dir.normalized() * pow(rng.randf(), 0.45) * 0.95
 		cen.y *= 0.85
 		var bs := Basis(Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)).normalized(), rng.randf() * TAU)
-		var sz := rng.randf_range(0.4, 0.62)
+		var sz := rng.randf_range(0.5, 0.78) if cards >= 50 else rng.randf_range(0.55, 0.8)
 		var shade := lerpf(0.78, 1.0, clampf((cen.y + 1.0) * 0.5, 0.0, 1.0))
 		var col := Color(shade, shade, shade, 1.0)
 		var base := vv.size()
@@ -4371,13 +4443,39 @@ func _foliage_mesh(vs: int) -> ArrayMesh:
 	arr[Mesh.ARRAY_INDEX] = ii
 	var am := ArrayMesh.new()
 	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	foliage_cache[vs] = am
+	foliage_cache[ckey] = am
 	return am
 
-func _ptree(x: float, z: float, h := 6.5, variant := 0, solid := true) -> void:
+var crown_batches: Dictionary = {}
+
+func _add_crown(vs: int, cards: int, matkey: String, xf: Transform3D, vis: float) -> void:
+	var k := "%d_%d_%s" % [vs, cards, matkey]
+	if not crown_batches.has(k):
+		crown_batches[k] = {"vs": vs, "cards": cards, "mat": matkey, "xf": [], "vis": vis}
+	(crown_batches[k]["xf"] as Array).append(xf)
+
+func _flush_crowns() -> void:
+	for k in crown_batches.keys():
+		var b: Dictionary = crown_batches[k]
+		var xs: Array = b["xf"]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = _foliage_mesh(int(b["vs"]), int(b["cards"]))
+		mm.instance_count = xs.size()
+		for i in range(xs.size()):
+			mm.set_instance_transform(i, xs[i])
+		var mi := MultiMeshInstance3D.new()
+		mi.multimesh = mm
+		mi.material_override = _pmat(String(b["mat"]))
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visibility_range_end = float(b["vis"])
+		add_child(mi)
+	crown_batches.clear()
+
+func _ptree(x: float, z: float, h := 6.5, variant := 0, solid := true, mbx: MB = null) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(absf(x * 31.0 + z * 17.0)) + 7
-	var mb := MB.new()
+	var mb: MB = mbx if mbx != null else MB.new()
 	var th := h * 0.5
 	mb.cyl("bark", Vector3(x, th * 0.5, z), 0.26 * h / 6.5, th, 8, 1.5, Color.WHITE, 0.17 * h / 6.5, false)
 	for k in range(3):
@@ -4385,30 +4483,18 @@ func _ptree(x: float, z: float, h := 6.5, variant := 0, solid := true) -> void:
 		var p0 := Vector3(x, th * 0.8, z)
 		var p1 := Vector3(x + cos(a) * h * 0.2, h * 0.72, z + sin(a) * h * 0.2)
 		mb.beam("bark", p0, p1, 0.12 * h / 6.5, Color.WHITE, 1.5)
-	mb.commit(self, Callable(self, "_pmat"), 110.0)
-	var cr := MeshInstance3D.new()
-	cr.mesh = _foliage_mesh(int(rng.randi() % 3))
-	cr.material_override = _pmat("leaf%d" % variant)
+	if mbx == null:
+		mb.commit(self, Callable(self, "_pmat"), 110.0)
 	var rs := h * (0.5 + rng.randf() * 0.08)
-	cr.scale = Vector3(rs, rs * 0.85, rs)
-	cr.position = Vector3(x, h * 0.74, z)
-	cr.rotation.y = rng.randf() * TAU
-	cr.visibility_range_end = 120.0
-	add_child(cr)
+	var xf := Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(rs, rs * 0.85, rs)), Vector3(x, h * 0.74, z))
+	_add_crown(int(rng.randi() % 3), 56, "leaf%d" % variant, xf, 100.0)
 	tree_tops.append(Vector3(x, h * 1.04, z))
 	if solid:
 		_col_boxr(Vector3(x, th * 0.5, z), 0.0, Vector3.ZERO, Vector3(0.5, th, 0.5), 0.0, 1.0)
 
 func _p_bush(x: float, z: float, r := 0.9, variant := 2) -> void:
-	var cr := MeshInstance3D.new()
-	cr.mesh = _foliage_mesh(1)
-	cr.material_override = _pmat("leaf%d" % variant)
-	cr.scale = Vector3(r, r * 0.7, r)
-	cr.position = Vector3(x, r * 0.55, z)
-	cr.rotation.y = x * 3.1
-	cr.visibility_range_end = 70.0
-	add_child(cr)
-
+	var xf := Transform3D(Basis(Vector3.UP, x * 3.1).scaled(Vector3(r, r * 0.7, r)), Vector3(x, r * 0.55, z))
+	_add_crown(1, 26, "leaf%d" % variant, xf, 55.0)
 
 # ============ МЕЛОЧЬ ДЛЯ СЦЕН ============
 func _p_barrel(mb: MB, p: Vector3, col: Color) -> void:
@@ -4434,7 +4520,8 @@ func _p_pallet(mb: MB, c: Vector3, ry: float, rx := 0.0) -> void:
 	mb.xf = old
 
 func _p_puddle(mb: MB, p: Vector3, rx: float, rz: float) -> void:
-	mb.disc("puddle", Vector3(p.x, 0.1, p.z), rx, rz, Color.WHITE, 16)
+	var sd := int(absf(p.x * 13.0 + p.z * 7.0)) + 3
+	mb.blob("puddle", Vector3(p.x, 0.1, p.z), rx, rz, float(sd % 7) * 0.45, sd)
 
 func _p_pole(mb: MB, p: Vector3) -> void:
 	mb.box("plank", p + Vector3(0, 4.6, 0), Vector3(0.32, 9.2, 0.32), Vector3.ZERO, 1.0, Color(0.7, 0.62, 0.55))
@@ -4482,6 +4569,8 @@ func _g_row(mb: MB, x0: float, x1: float, z: float, f: float, nbase: int) -> voi
 		mb.box("plain", Vector3(dx, 0.04, zf + f * 0.14), Vector3(2.9, 0.1, 0.3), Vector3.ZERO, 1.0, Color(0.55, 0.53, 0.5))
 		var lb := _label(str(nbase + i), Vector3(dx, 2.95, zf + f * 0.1), 36, Color(1, 1, 1), 0.008, 28.0)
 		lb.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+		lb.outline_size = 0
+		lb.visibility_range_end = 30.0
 		lb.rotation.y = fry
 		if i % 2 == 0:
 			mb.box("metal", Vector3(dx + 1.5, 3.0, zf + f * 0.35), Vector3(0.14, 0.14, 0.5), Vector3.ZERO, 1.0, Color(0.3, 0.3, 0.32))
@@ -4550,10 +4639,10 @@ func _build_garages_code() -> void:
 	mb.box("slab", Vector3(gx + 4, 0.045, gz), Vector3(46, 0.09, 34), Vector3.ZERO, 4.0, Color(0.74, 0.68, 0.62))
 	for k in range(7):
 		mb.box("plain", Vector3(50, 0.085, -14.0 - float(k) * 10.0), Vector3(0.2, 0.02, 4.0), Vector3.ZERO, 1.0, Color(0.95, 0.95, 0.9))
-	# лужи
-	_p_puddle(mb, Vector3(gx + 4, 0, gz + 1), 4.2, 1.1)
-	_p_puddle(mb, Vector3(gx + 12, 0, gz - 3), 2.0, 0.8)
-	_p_puddle(mb, Vector3(gx - 6, 0, gz + 3), 1.6, 0.7)
+	# лужи (разной формы и размера)
+	for pd in [Vector3(gx + 4, 3.6, 1.1), Vector3(gx + 12, 1.7, 0.7), Vector3(gx - 6, 1.3, 1.9), Vector3(gx + 9, 0.8, 0.5), Vector3(gx - 2, 2.4, 0.9), Vector3(gx + 15, 1.0, 1.4), Vector3(86, 2.0, 0.8), Vector3(60, 1.6, 1.2), Vector3(gx + 1, 0.6, 0.45)]:
+		var pz := gz + fposmod(pd.x * 1.7, 5.0) - 2.5
+		_p_puddle(mb, Vector3(pd.x, 0, pz), pd.y, pd.z)
 	# две шеренги гаражей
 	_g_row(mb, gx - 7.5, gx + 16.5, gz - 9.0, 1.0, 11)
 	_g_row(mb, gx - 7.5, gx + 16.5, gz + 9.0, -1.0, 31)
@@ -4604,7 +4693,6 @@ func _build_garages_code() -> void:
 	for k in range(3):
 		var bx := gx - 8.0 + float(k) * 22.0
 		mb.box("apt", Vector3(bx, 10.0, gz - 52.0 - float(k % 2) * 6.0), Vector3(16, 20, 12), Vector3.ZERO, 4.0, Color(0.8, 0.72, 0.66))
-	mb.commit(self, Callable(self, "_pmat"), 220.0)
 	# фонари
 	for lp in [Vector2(76, gz - 4.0), Vector2(gx, gz + 1.0), Vector2(gx + 16.0, gz - 4.0)]:
 		_lamp_post(lp.x, lp.y)
@@ -4614,13 +4702,25 @@ func _build_garages_code() -> void:
 	var tp := [Vector3(gx - 16, 0, gz - 19), Vector3(gx + 3, 0, gz - 21), Vector3(gx + 30, 0, gz - 17), Vector3(gx + 30, 0, gz + 15), Vector3(gx + 6, 0, gz + 21), Vector3(gx - 14, 0, gz + 17), Vector3(60, 0, gz - 12), Vector3(60, 0, gz + 12), Vector3(gx - 20, 0, gz - 6)]
 	for i in range(tp.size()):
 		var v: Vector3 = tp[i]
-		_ptree(v.x, v.z, 6.0 + float(i % 3) * 0.8, i % 4)
+		_ptree(v.x, v.z, 6.0 + float(i % 3) * 0.8, i % 4, true, mb)
+	mb.commit(self, Callable(self, "_pmat"), 220.0)
+	_flush_crowns()
 	for cpx in [Vector3(gx - 6, 0.8, gz), Vector3(gx + 4, 0.8, gz + 3), Vector3(gx + 12, 0.8, gz - 2), Vector3(gx, 0.8, gz - 4), Vector3(75, 0.8, gz)]:
 		_add_coin(cpx)
 
 func _build_garages() -> void:
 	var t0 := Time.get_ticks_msec()
+	var n0 := get_child_count()
 	_build_garages_code()
+	if OS.has_environment("DBGG"):
+		var cnt := {}
+		for ci in range(n0, get_child_count()):
+			var nd := get_child(ci)
+			var kk := nd.get_class()
+			if nd is MeshInstance3D and (nd as MeshInstance3D).mesh != null:
+				kk += ":" + str((nd as MeshInstance3D).mesh.get_surface_count())
+			cnt[kk] = int(cnt.get(kk, 0)) + 1
+		print("GARCNT ", cnt)
 	print("garages built ms=", Time.get_ticks_msec() - t0)
 
 func _build_garages_old() -> void:
@@ -5543,12 +5643,18 @@ func _physics_process(d: float) -> void:
 			_play("skate_stand")
 		else:
 			_play("skate_ride")
-	elif hs > 6.0:
+	elif hs > 7.0:
 		_play("run")
+		anim.speed_scale = clampf(hs / 8.5, 0.8, 1.2)
+	elif hs > 3.6:
+		_play("jog" if anim.has_animation("jog") else "run")
+		anim.speed_scale = clampf(hs / 5.0, 0.75, 1.25)
 	elif hs > 0.5:
 		_play("walk")
+		anim.speed_scale = 1.0
 	else:
 		_play("idle")
+		anim.speed_scale = 1.0
 
 var ft_max := 0.0
 var ft_show := 0.0
