@@ -718,6 +718,10 @@ func _fix_run(root: Node) -> void:
 			if mx.has_animation("standard_run"):
 				lib.remove_animation("jog")
 				lib.add_animation("jog", (mx.get_animation("standard_run") as Animation).duplicate() as Animation)
+			var fmap := {"mx_punch0": "lead_jab", "mx_punch1": "jab_cross", "mx_punch2": "hook", "mx_punch3": "punch_combo", "mx_kick0": "mma_kick", "mx_kick1": "mma_kick_2", "mx_kick2": "illegal_knee", "mx_kick3": "mma_kick_1", "fight_idle": "offensive_idle", "get_up": "standing_up", "kip_up": "kip_up", "hard_fall": "falling_to_landing", "side_step": "short_right_side_step", "run_back": "run_backward", "entry": "entry"}
+			for k in fmap:
+				if mx.has_animation(fmap[k]):
+					lib.add_animation(k, (mx.get_animation(fmap[k]) as Animation).duplicate() as Animation)
 
 func _attach_cap(id: String) -> void:
 	var skel := model.find_child("Skeleton3D", true, false) as Skeleton3D
@@ -747,6 +751,7 @@ func _play(n: String) -> void:
 		return
 	if not anim.has_animation(n):
 		return
+	anim.speed_scale = 1.0
 	anim.play(n, 0.15)
 	cur_anim = n
 
@@ -5520,13 +5525,20 @@ func _do_hit() -> void:
 	if skating or punch_t > 0.0:
 		return
 	punch_n += 1
-	if punch_n % 2 == 1:
+	var is_p := punch_n % 2 == 1
+	var vn := "mx_punch%d" % ((punch_n / 2) % 4) if is_p else "mx_kick%d" % ((punch_n / 2) % 4)
+	cur_anim = ""
+	if anim != null and anim.has_animation(vn):
+		var al := anim.get_animation(vn).length
+		var sp := clampf(al / (0.62 if is_p else 0.78), 1.4, 3.6)
+		_play(vn)
+		anim.speed_scale = sp
+		punch_t = al / sp
+	elif is_p:
 		punch_t = 0.5
-		cur_anim = ""
 		_play("punch")
 	else:
 		punch_t = 0.7
-		cur_anim = ""
 		_play("kick")
 	_fight_hit()
 
@@ -5653,17 +5665,18 @@ func _physics_process(d: float) -> void:
 			_play("skate_stand")
 		else:
 			_play("skate_ride")
-	elif hs > 7.0:
+	elif hs > 5.6:
 		_play("run")
-		anim.speed_scale = clampf(hs / 8.5, 0.8, 1.2)
+		anim.speed_scale = clampf(hs / 5.5, 0.8, 1.5)
 	elif hs > 3.6:
 		_play("jog" if anim.has_animation("jog") else "run")
-		anim.speed_scale = clampf(hs / 5.0, 0.75, 1.25)
+		anim.speed_scale = clampf(hs / 4.1, 0.8, 1.4)
 	elif hs > 0.5:
 		_play("walk")
 		anim.speed_scale = 1.0
 	else:
-		_play("idle")
+		var fs := (story == 15 or _roof_fight()) and spar != null and dlg.size() == 0 and anim.has_animation("fight_idle")
+		_play("fight_idle" if fs else "idle")
 		anim.speed_scale = 1.0
 
 var ft_max := 0.0
