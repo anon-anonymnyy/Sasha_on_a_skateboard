@@ -708,6 +708,16 @@ func _fix_run(root: Node) -> void:
 		lib.add_animation("jog", run.duplicate() as Animation)
 	_gait_fill(ap.get_animation("jog"), sk, GAIT_JOG)
 	_gait_fill(run, sk, GAIT_RUN)
+	# Mixamo-бег (запечён в res://mx_anims.res) заменяет мой, если файл есть
+	if ResourceLoader.exists("res://mx_anims.res"):
+		var mx = load("res://mx_anims.res")
+		if mx is AnimationLibrary:
+			if mx.has_animation("fast_run"):
+				lib.remove_animation("run")
+				lib.add_animation("run", (mx.get_animation("fast_run") as Animation).duplicate() as Animation)
+			if mx.has_animation("standard_run"):
+				lib.remove_animation("jog")
+				lib.add_animation("jog", (mx.get_animation("standard_run") as Animation).duplicate() as Animation)
 
 func _attach_cap(id: String) -> void:
 	var skel := model.find_child("Skeleton3D", true, false) as Skeleton3D
