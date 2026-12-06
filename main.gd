@@ -718,10 +718,25 @@ func _fix_run(root: Node) -> void:
 			if mx.has_animation("standard_run"):
 				lib.remove_animation("jog")
 				lib.add_animation("jog", (mx.get_animation("standard_run") as Animation).duplicate() as Animation)
-			var fmap := {"mx_punch0": "lead_jab", "mx_punch1": "jab_cross", "mx_punch2": "hook", "mx_punch3": "punch_combo", "mx_kick0": "mma_kick", "mx_kick1": "mma_kick_2", "mx_kick2": "illegal_knee", "mx_kick3": "mma_kick_1", "fight_idle": "offensive_idle", "get_up": "standing_up", "kip_up": "kip_up", "hard_fall": "falling_to_landing", "side_step": "short_right_side_step", "run_back": "run_backward", "entry": "entry"}
+			var fmap := {"mx_punch0": "lead_jab", "mx_punch1": "jab_cross", "mx_punch2": "punch_combo", "mx_punch3": "lead_jab", "mx_kick0": "mma_kick", "mx_kick1": "mma_kick_2", "mx_kick2": "illegal_knee", "mx_kick3": "mma_kick_1", "fight_idle": "offensive_idle", "get_up": "standing_up", "kip_up": "kip_up", "hard_fall": "falling_to_landing", "side_step": "short_right_side_step", "run_back": "run_backward", "entry": "entry"}
 			for k in fmap:
 				if mx.has_animation(fmap[k]):
 					lib.add_animation(k, (mx.get_animation(fmap[k]) as Animation).duplicate() as Animation)
+	# во всех клипах должны быть дорожки всех костей, иначе плечи/кисти застревают в позе прошлого клипа
+	for an_name in lib.get_animation_list():
+		var ca: Animation = lib.get_animation(an_name)
+		for bi in range(sk.get_bone_count()):
+			var bn := sk.get_bone_name(bi)
+			var pth := NodePath("Skeleton3D:" + bn)
+			if ca.find_track(pth, Animation.TYPE_ROTATION_3D) < 0:
+				var tr := ca.add_track(Animation.TYPE_ROTATION_3D)
+				ca.track_set_path(tr, pth)
+				ca.rotation_track_insert_key(tr, 0.0, sk.get_bone_rest(bi).basis.get_rotation_quaternion())
+		var hp := NodePath("Skeleton3D:Hips")
+		if ca.find_track(hp, Animation.TYPE_POSITION_3D) < 0:
+			var tp := ca.add_track(Animation.TYPE_POSITION_3D)
+			ca.track_set_path(tp, hp)
+			ca.position_track_insert_key(tp, 0.0, sk.get_bone_rest(sk.find_bone("Hips")).origin)
 
 func _attach_cap(id: String) -> void:
 	var skel := model.find_child("Skeleton3D", true, false) as Skeleton3D
@@ -5530,7 +5545,7 @@ func _do_hit() -> void:
 	cur_anim = ""
 	if anim != null and anim.has_animation(vn):
 		var al := anim.get_animation(vn).length
-		var sp := clampf(al / (0.62 if is_p else 0.78), 1.4, 3.6)
+		var sp := clampf(al / 1.0, 1.0, 1.6)
 		_play(vn)
 		anim.speed_scale = sp
 		punch_t = al / sp
